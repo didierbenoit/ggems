@@ -21,7 +21,7 @@
 
 /*!
  * \file
- * \brief Selects suitable Vulkan devices by identity, name, or fallback rank.
+ * \brief Selects suitable Vulkan devices by index, name, or device type.
  *
  * \author Julien BERT <julien.bert@univ-brest.fr>
  * \author Didier BENOIT <didier.benoit@inserm.fr>
@@ -41,7 +41,7 @@ namespace ggems::ui::detail {
 
 /*! \brief Selects the source of a Vulkan device-selection request. */
 enum class GGEMSVulkanDeviceSelectorKind : std::uint8_t {
-  /*! \brief Prefer a display-adapter match, then use the fallback rank. */
+  /*! \brief Prefer the highest-ranked suitable device type. */
   Automatic = 0U,
 
   /*! \brief Request one Vulkan enumeration index. */
@@ -81,15 +81,6 @@ struct GGEMSVulkanDeviceSelector {
     -> GGEMSVulkanDeviceSelector;
 };
 
-/*! \brief Identifies the platform adapter driving the window display. */
-struct GGEMSVulkanDisplayAdapter {
-  /*! \brief Platform identity comparable with a Vulkan adapter identity. */
-  std::string platform_id;
-
-  /*! \brief Display-adapter name reported by the platform. */
-  std::string name;
-};
-
 /*! \brief Captures one enumerated device and its rendering suitability. */
 struct GGEMSVulkanDeviceCandidate {
   /*! \brief Index in the Vulkan physical-device enumeration. */
@@ -101,7 +92,7 @@ struct GGEMSVulkanDeviceCandidate {
   /*! \brief Physical-device name reported by Vulkan. */
   std::string name;
 
-  /*! \brief Device category used by automatic fallback ranking. */
+  /*! \brief Device category used for automatic selection. */
   vk::PhysicalDeviceType type{vk::PhysicalDeviceType::eOther};
 
   /*! \brief Vendor identifier reported by Vulkan. */
@@ -136,9 +127,6 @@ struct GGEMSVulkanDeviceCandidate {
 
   /*! \brief Diagnostic listing unmet rendering requirements. */
   std::string rejection_reason;
-
-  /*! \brief Platform adapter identity when Vulkan exposes one. */
-  std::optional<std::string> platform_adapter_id;
 };
 
 /*! \brief Records a chosen device and the reason for selection. */
@@ -148,50 +136,24 @@ struct GGEMSVulkanDeviceSelection {
 
   /*! \brief Explanation of the successful selection. */
   std::string reason;
-
-  /*! \brief Whether known renderer and display adapter identities differ. */
-  bool display_adapter_mismatch{false};
 };
-
-/*!
- * \brief Ranks device categories for automatic selection.
- *
- * \param[in] type Vulkan physical-device category.
- * \return Descending preference: integrated, discrete, virtual, CPU, other.
- */
-[[nodiscard]] auto
-GetVulkanDeviceFallbackScore(vk::PhysicalDeviceType type) noexcept
-  -> std::uint32_t;
-
-/*!
- * \brief Compares known rendering and display adapter identities.
- *
- * \param[in] candidate Rendering device candidate.
- * \param[in] display_adapter Resolved window adapter, when available.
- * \return True only when both identities exist and differ.
- */
-[[nodiscard]] auto IsVulkanDisplayAdapterMismatch(
-  GGEMSVulkanDeviceCandidate const &candidate,
-  std::optional<GGEMSVulkanDisplayAdapter> const &display_adapter) noexcept
-  -> bool;
 
 /*!
  * \brief Selects one suitable device without silently replacing a request.
  *
  * Name matching prefers exact ASCII-insensitive matches before substrings and
- *   rejects ambiguity. Automatic selection prefers the display adapter, then
- *   device-type rank; equal ranks retain the first candidate.
+ * rejects ambiguity. Automatic selection ranks suitable devices in descending
+ * order: integrated GPU, discrete GPU, virtual GPU, CPU, then other. Equal
+ * ranks retain the first device in enumeration order.
  *
  * \param[in] selector Automatic, index, or name selection request.
  * \param[in] candidates Devices in Vulkan enumeration order.
- * \param[in] display_adapter Resolved window adapter, when available.
  * \return Chosen enumeration index and rationale, or a diagnostic for
  *   rejection.
  */
-[[nodiscard]] auto SelectVulkanDevice(
-  GGEMSVulkanDeviceSelector const &selector,
-  std::span<GGEMSVulkanDeviceCandidate const> candidates,
-  std::optional<GGEMSVulkanDisplayAdapter> const &display_adapter)
+[[nodiscard]] auto
+SelectVulkanDevice(GGEMSVulkanDeviceSelector const &selector,
+                   std::span<GGEMSVulkanDeviceCandidate const> candidates)
   -> std::expected<GGEMSVulkanDeviceSelection, std::string>;
 
 } // namespace ggems::ui::detail

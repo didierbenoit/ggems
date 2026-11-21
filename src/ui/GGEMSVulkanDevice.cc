@@ -33,7 +33,6 @@
 #include <cstdio>
 #include <cstring>
 #include <format>
-#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -51,10 +50,6 @@
 
 #include "GGEMS/GGEMSException.hh"
 #include "GGEMS/logging/GGEMSLogMacros.hh"
-
-#if defined(_WIN32)
-#include "GGEMS/ui/detail/GGEMSVulkanDisplayAdapterWin32.hh"
-#endif
 
 namespace {
 
@@ -113,34 +108,6 @@ auto AppendRejectionReason(std::string &diagnostic, std::string_view reason)
 [[nodiscard]] auto YesNo(bool value) noexcept -> std::string_view {
   return value ? "yes" : "no";
 }
-
-// =============================================================================
-// =============================================================================
-
-/*!
- * \brief Classifies the known device-to-display identity match.
- *
- * \param[in] candidate Vulkan device candidate.
- * \param[in] display_adapter Resolved monitor adapter, when available.
- * \return Static yes, no, unavailable, or unknown label.
- */
-[[nodiscard]] auto DisplayMatchLabel(
-  ggems::ui::detail::GGEMSVulkanDeviceCandidate const &candidate,
-  std::optional<ggems::ui::detail::GGEMSVulkanDisplayAdapter> const
-    &display_adapter) noexcept -> std::string_view {
-  if (!display_adapter.has_value()) {
-    return "unavailable";
-  }
-
-  if (!candidate.platform_adapter_id.has_value()) {
-    return "unknown";
-  }
-
-  return candidate.platform_adapter_id.value() == display_adapter->platform_id
-           ? "yes"
-           : "no";
-}
-
 } // namespace
 
 namespace ggems::ui::detail {
@@ -150,39 +117,12 @@ namespace ggems::ui::detail {
 
 GGEMSVulkanDevice::GGEMSVulkanDevice(
   GLFWwindow *window, GGEMSVulkanDeviceSelector const &device_selector) {
-  std::optional<GGEMSVulkanDisplayAdapter> display_adapter{};
-
   CreateInstance();
   SetupDebugMessenger();
   CreateSurface(window);
 
-#ifdef _WIN32
-  auto display_resolution = ResolveWin32DisplayAdapter(window);
-
-  if (display_resolution.has_value()) {
-    display_adapter = display_resolution.value();
-
-    GGEMS_INFO("Vulkan",
-               "Display adapter resolved by Win32 HMONITOR/DXGI LUID: {}.",
-               display_adapter->name);
-  } else {
-    GGEMS_INFO("Vulkan",
-               "Display adapter identity is unavailable: {} "
-               "Automatic selection will use the existing GGEMS fallback. "
-               "An explicit Vulkan selector remains available.",
-               display_resolution.error());
-  }
-#else
-  GGEMS_INFO(
-    "Vulkan",
-    "Display adapter identity resolution is unavailable on this platform. "
-    "Automatic selection will use the existing GGEMS fallback. "
-    "An explicit Vulkan selector remains available.");
-#endif
-
-  SelectPhysicalDevice(device_selector, display_adapter);
+  SelectPhysicalDevice(device_selector);
   CreateLogicalDevice();
-  WarnIfCrossAdapterPresentation(window, display_adapter);
 
   status_.initialized = true;
 }
@@ -538,14 +478,7 @@ auto GGEMSVulkanDevice::BuildPhysicalDeviceCandidate(
     .graphics_queue_family = queue_family_indices.graphics,
     .presentation_queue_family = queue_family_indices.presentation,
     .rejection_reason = {},
-    .platform_adapter_id = {},
   };
-
-#ifdef _WIN32
-  if (candidate.api_version >= vk::ApiVersion11) {
-    candidate.platform_adapter_id = QueryWin32VulkanAdapterId(physical_device);
-  }
-#endif
 
   bool supports_vulkan_1_3 = candidate.api_version >= vk::ApiVersion13;
 
@@ -606,8 +539,7 @@ auto GGEMSVulkanDevice::BuildPhysicalDeviceCandidate(
 // -----------------------------------------------------------------------------
 
 auto GGEMSVulkanDevice::SelectPhysicalDevice(
-  GGEMSVulkanDeviceSelector const &device_selector,
-  std::optional<GGEMSVulkanDisplayAdapter> const &display_adapter) -> void {
+  GGEMSVulkanDeviceSelector const &device_selector) -> void {
   std::vector<vk::raii::PhysicalDevice> physical_devices =
     instance_.enumeratePhysicalDevices();
 
@@ -640,23 +572,20 @@ auto GGEMSVulkanDevice::SelectPhysicalDevice(
                candidate.driver_version);
     GGEMS_INFO(
       "Vulkan",
-      "    graphics={} present={} extensions={} features={} swapchain={}",
+      "    graphics={} present={} extensions={} features={} swapchain={} "
+      "suitable={}",
       YesNo(candidate.graphics_queue_family.has_value()),
       YesNo(candidate.presentation_queue_family.has_value()),
       YesNo(candidate.required_extensions_available),
       YesNo(candidate.required_features_available),
-      YesNo(candidate.swapchain_adequate));
-    GGEMS_INFO("Vulkan", "    display_match={} suitable={}",
-               DisplayMatchLabel(candidate, display_adapter),
-               YesNo(candidate.suitable));
+      YesNo(candidate.swapchain_adequate), YesNo(candidate.suitable));
 
     if (!candidate.suitable) {
       GGEMS_INFO("Vulkan", "    rejection={}", candidate.rejection_reason);
     }
   }
 
-  auto selection =
-    SelectVulkanDevice(device_selector, candidates, display_adapter);
+  auto selection = SelectVulkanDevice(device_selector, candidates);
 
   if (!selection.has_value()) {
     throw ggems::core::GGEMSRecoverable(selection.error());
@@ -691,7 +620,6 @@ auto GGEMSVulkanDevice::SelectPhysicalDevice(
   }
 
   physical_device_ = *selected_physical_device;
-  selected_physical_device_candidate_ = *selected_candidate;
 
   status_.enumeration_index = selected_candidate->enumeration_index;
   status_.name = selected_candidate->name;
@@ -713,36 +641,6 @@ auto GGEMSVulkanDevice::SelectPhysicalDevice(
                queue_family_indices_.graphics.value(),
                queue_family_indices_.presentation.value(),
                queue_family_indices_.UsesSeparateFamilies());
-}
-
-// -----------------------------------------------------------------------------
-
-auto GGEMSVulkanDevice::WarnIfCrossAdapterPresentation(
-  GLFWwindow *window,
-  std::optional<GGEMSVulkanDisplayAdapter> const &display_adapter) const
-  -> void {
-  if (!display_adapter.has_value() ||
-      !IsVulkanDisplayAdapterMismatch(selected_physical_device_candidate_,
-                                      display_adapter)) {
-    return;
-  }
-
-  int framebuffer_width{0};
-  int framebuffer_height{0};
-  glfwGetFramebufferSize(window, &framebuffer_width, &framebuffer_height);
-
-  GGEMS_WARN(
-    "Vulkan",
-    "Vulkan rendering device and display adapter differ.\n"
-    "Cross-adapter presentation may reduce performance or cause "
-    "instability.\n"
-    "Framebuffer: {}x{}.\n"
-    "Selected Vulkan device: {}.\n"
-    "Display adapter: {}.\n"
-    "High framebuffer resolutions can amplify cross-adapter presentation "
-    "costs.",
-    framebuffer_width, framebuffer_height,
-    selected_physical_device_candidate_.name, display_adapter->name);
 }
 
 // -----------------------------------------------------------------------------

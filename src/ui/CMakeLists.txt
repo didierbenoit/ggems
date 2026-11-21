@@ -77,10 +77,6 @@ target_link_libraries(
   ggems_gui PRIVATE ggems_core GGEMS::CompilerOptions ggems_imgui
                     Vulkan::Headers ${GGEMS_GLFW_TARGET})
 
-if(WIN32)
-  target_link_libraries(ggems_gui PRIVATE dxgi dxguid user32)
-endif()
-
 target_compile_features(ggems_gui PUBLIC cxx_std_23)
 
 # Apply optional Release-only LTO and native CPU optimizations.

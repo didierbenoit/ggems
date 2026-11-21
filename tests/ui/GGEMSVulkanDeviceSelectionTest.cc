@@ -28,7 +28,7 @@
  */
 
 #include <cstdint>
-#include <optional>
+#include <initializer_list>
 #include <span>
 #include <string>
 #include <utility>
@@ -43,17 +43,16 @@ namespace {
 
 using ggems::ui::detail::GGEMSVulkanDeviceCandidate;
 using ggems::ui::detail::GGEMSVulkanDeviceSelector;
-using ggems::ui::detail::GGEMSVulkanDisplayAdapter;
 using ggems::ui::detail::SelectVulkanDevice;
 
 // =============================================================================
 // =============================================================================
 
-[[nodiscard]] auto
-MakeCandidate(std::uint32_t index, std::string name,
-              vk::PhysicalDeviceType type, bool suitable = true,
-              std::optional<std::string> platform_adapter_id = std::nullopt,
-              std::string rejection_reason = {}) -> GGEMSVulkanDeviceCandidate {
+[[nodiscard]] auto MakeCandidate(std::uint32_t index, std::string name,
+                                 vk::PhysicalDeviceType type,
+                                 bool suitable = true,
+                                 std::string rejection_reason = {})
+  -> GGEMSVulkanDeviceCandidate {
   GGEMSVulkanDeviceCandidate candidate{};
   candidate.enumeration_index = index;
   candidate.name = std::move(name);
@@ -62,63 +61,47 @@ MakeCandidate(std::uint32_t index, std::string name,
   candidate.required_features_available = suitable;
   candidate.swapchain_adequate = suitable;
   candidate.suitable = suitable;
-  candidate.platform_adapter_id = std::move(platform_adapter_id);
-  candidate.rejection_reason = suitable || !rejection_reason.empty()
-                                 ? std::move(rejection_reason)
-                                 : "missing presentation queue";
+  candidate.rejection_reason = std::move(rejection_reason);
   return candidate;
 }
 
 // =============================================================================
 // =============================================================================
 
-// Automatic rendering selection must prioritize the actual display adapter when
-// identified.
-TEST(GGEMSVulkanDeviceSelection, AutoPrefersDisplayMatchOverDiscreteDevice) {
+// Each device type becomes the preferred choice when higher ranks are
+// unsuitable.
+TEST(GGEMSVulkanDeviceSelection, AutoRanksOnlySuitableDeviceTypes) {
   std::vector<GGEMSVulkanDeviceCandidate> candidates{
-    MakeCandidate(5U, "Display Vulkan Device",
-                  vk::PhysicalDeviceType::eVirtualGpu, true,
-                  "win32-luid:display"),
-    MakeCandidate(17U, "Discrete Vulkan Device",
-                  vk::PhysicalDeviceType::eDiscreteGpu, true,
-                  "win32-luid:other"),
+    MakeCandidate(0U, "Other", vk::PhysicalDeviceType::eOther),
+    MakeCandidate(1U, "Discrete", vk::PhysicalDeviceType::eDiscreteGpu),
+    MakeCandidate(2U, "CPU", vk::PhysicalDeviceType::eCpu),
+    MakeCandidate(3U, "Integrated", vk::PhysicalDeviceType::eIntegratedGpu),
+    MakeCandidate(4U, "Virtual", vk::PhysicalDeviceType::eVirtualGpu),
   };
 
-  GGEMSVulkanDisplayAdapter display_adapter{
-    .platform_id = "win32-luid:display",
-    .name = "Display apapter",
-  };
-
-  auto result =
-    SelectVulkanDevice(GGEMSVulkanDeviceSelector::FromString("auto"),
-                       std::span{candidates}, display_adapter);
-
-  ASSERT_TRUE(result.has_value());
-  EXPECT_EQ(result->enumeration_index, 5U);
-  EXPECT_EQ(result->reason, "display adapter match");
-  EXPECT_FALSE(result->display_adapter_mismatch);
+  for (auto expected : {3U, 1U, 4U, 2U, 0U}) {
+    auto result = SelectVulkanDevice(
+      GGEMSVulkanDeviceSelector::FromString("AuTo"), std::span{candidates});
+    ASSERT_TRUE(result.has_value());
+    EXPECT_EQ(result->enumeration_index, expected);
+    EXPECT_EQ(result->reason, "automatic device-type ranking");
+    candidates[expected].suitable = false;
+  }
 }
 
 // =============================================================================
 // =============================================================================
 
-// Missing display identity must use the admitted rendering preference and
-// explain its choice.
-TEST(GGEMSVulkanDeviceSelection,
-     AutoUsesCurrentFallbackWhenDisplayIdentityIsUnavailable) {
+// Equally ranked suitable devices retain Vulkan enumeration order.
+TEST(GGEMSVulkanDeviceSelection, AutoKeepsFirstEqualRank) {
   std::vector<GGEMSVulkanDeviceCandidate> candidates{
-    MakeCandidate(3U, "Discrete", vk::PhysicalDeviceType::eDiscreteGpu),
-    MakeCandidate(19U, "Integrated", vk::PhysicalDeviceType::eIntegratedGpu),
+    MakeCandidate(5U, "First", vk::PhysicalDeviceType::eIntegratedGpu),
+    MakeCandidate(9U, "Second", vk::PhysicalDeviceType::eIntegratedGpu),
   };
-
-  auto result =
-    SelectVulkanDevice(GGEMSVulkanDeviceSelector::FromString("auto"),
-                       std::span{candidates}, std::nullopt);
-
+  auto result = SelectVulkanDevice(
+    GGEMSVulkanDeviceSelector::FromString("auto"), std::span{candidates});
   ASSERT_TRUE(result.has_value());
-  EXPECT_EQ(result->enumeration_index, 19U);
-  EXPECT_EQ(result->reason,
-            "automatic fallback: display adapter identity unavailable");
+  EXPECT_EQ(result->enumeration_index, 5U);
 }
 
 // =============================================================================
@@ -134,10 +117,11 @@ TEST(GGEMSVulkanDeviceSelection,
   };
 
   auto result = SelectVulkanDevice(GGEMSVulkanDeviceSelector::FromIndex(27U),
-                                   std::span{candidates}, std::nullopt);
+                                   std::span{candidates});
 
   ASSERT_TRUE(result.has_value());
   EXPECT_EQ(result->enumeration_index, 27U);
+  EXPECT_EQ(result->reason, "explicit enumeration index");
 }
 
 // =============================================================================
@@ -151,7 +135,7 @@ TEST(GGEMSVulkanDeviceSelection, InvalidExplicitIndexFails) {
   };
 
   auto result = SelectVulkanDevice(GGEMSVulkanDeviceSelector::FromIndex(3U),
-                                   std::span{candidates}, std::nullopt);
+                                   std::span{candidates});
 
   ASSERT_FALSE(result.has_value());
   EXPECT_NE(result.error().find("index 3"), std::string::npos);
@@ -168,12 +152,12 @@ TEST(GGEMSVulkanDeviceSelection, NameSearchIsCaseInsensitive) {
                   vk::PhysicalDeviceType::eDiscreteGpu),
   };
 
-  auto result =
-    SelectVulkanDevice(GGEMSVulkanDeviceSelector::FromString("amd radeon"),
-                       std::span{candidates}, std::nullopt);
+  auto result = SelectVulkanDevice(
+    GGEMSVulkanDeviceSelector::FromString("amd radeon"), std::span{candidates});
 
   ASSERT_TRUE(result.has_value());
   EXPECT_EQ(result->enumeration_index, 8U);
+  EXPECT_EQ(result->reason, "explicit case-insensitive name match");
 }
 
 // =============================================================================
@@ -190,9 +174,8 @@ TEST(GGEMSVulkanDeviceSelection,
                   vk::PhysicalDeviceType::eIntegratedGpu),
   };
 
-  auto result =
-    SelectVulkanDevice(GGEMSVulkanDeviceSelector::FromString("aMd RaDeOn"),
-                       std::span{candidates}, std::nullopt);
+  auto result = SelectVulkanDevice(
+    GGEMSVulkanDeviceSelector::FromString("aMd RaDeOn"), std::span{candidates});
 
   ASSERT_TRUE(result.has_value());
   EXPECT_EQ(result->enumeration_index, 7U);
@@ -211,9 +194,8 @@ TEST(GGEMSVulkanDeviceSelection, AmbiguousNameFailsAndListsCandidates) {
                   vk::PhysicalDeviceType::eDiscreteGpu),
   };
 
-  auto result =
-    SelectVulkanDevice(GGEMSVulkanDeviceSelector::FromString("radeon"),
-                       std::span{candidates}, std::nullopt);
+  auto result = SelectVulkanDevice(
+    GGEMSVulkanDeviceSelector::FromString("radeon"), std::span{candidates});
   ASSERT_FALSE(result.has_value());
   EXPECT_NE(result.error().find("[2] AMD Radeon RX 7800 XT"),
             +std::string::npos);
@@ -228,13 +210,18 @@ TEST(GGEMSVulkanDeviceSelection, AmbiguousNameFailsAndListsCandidates) {
 TEST(GGEMSVulkanDeviceSelection, ExplicitlyIncompatibleDeviceFailsWithReason) {
   std::vector<GGEMSVulkanDeviceCandidate> candidates{
     MakeCandidate(31U, "Incompatible device",
-                  vk::PhysicalDeviceType::eDiscreteGpu, false, std::nullopt,
+                  vk::PhysicalDeviceType::eDiscreteGpu, false,
                   "no presentation queue"),
+    MakeCandidate(42U, "Suitable alternative",
+                  vk::PhysicalDeviceType::eIntegratedGpu),
   };
-  auto result = SelectVulkanDevice(GGEMSVulkanDeviceSelector::FromIndex(31U),
-                                   std::span{candidates}, std::nullopt);
-  ASSERT_FALSE(result.has_value());
-  EXPECT_NE(result.error().find("no presentation queue"), +std::string::npos);
+  for (auto const &selector :
+       {GGEMSVulkanDeviceSelector::FromIndex(31U),
+        GGEMSVulkanDeviceSelector::FromString("Incompatible")}) {
+    auto result = SelectVulkanDevice(selector, std::span{candidates});
+    ASSERT_FALSE(result.has_value());
+    EXPECT_NE(result.error().find("no presentation queue"), std::string::npos);
+  }
 }
 
 // =============================================================================
@@ -247,9 +234,8 @@ TEST(GGEMSVulkanDeviceSelection, NoCompatibleDeviceFailsClearly) {
     MakeCandidate(1U, "First", vk::PhysicalDeviceType::eIntegratedGpu, false),
     MakeCandidate(23U, "Second", vk::PhysicalDeviceType::eDiscreteGpu, false),
   };
-  auto result =
-    SelectVulkanDevice(GGEMSVulkanDeviceSelector::FromString("auto"),
-                       std::span{candidates}, std::nullopt);
+  auto result = SelectVulkanDevice(
+    GGEMSVulkanDeviceSelector::FromString("auto"), std::span{candidates});
   ASSERT_FALSE(result.has_value());
   EXPECT_NE(result.error().find("No Vulkan physical device satisfies"),
             std::string::npos);
@@ -258,24 +244,19 @@ TEST(GGEMSVulkanDeviceSelection, NoCompatibleDeviceFailsClearly) {
 // =============================================================================
 // =============================================================================
 
-// A reliable display/render adapter mismatch must remain visible to the caller.
-TEST(GGEMSVulkanDeviceSelection, ReliableCrossAdapterMismatchIsReported) {
+// A failed explicit name request must report the query even with a suitable
+// device.
+TEST(GGEMSVulkanDeviceSelection, MissingExplicitNameFails) {
   std::vector<GGEMSVulkanDeviceCandidate> candidates{
-    MakeCandidate(29U, "Selected renderer",
-                  vk::PhysicalDeviceType::eDiscreteGpu, true,
-                  "win32-luid:renderer"),
+    MakeCandidate(6U, "Available renderer",
+                  vk::PhysicalDeviceType::eIntegratedGpu),
   };
-
-  GGEMSVulkanDisplayAdapter display_adapter{
-    .platform_id = "win32-luid:display",
-    .name = "Display adapter",
-  };
-
-  auto result = SelectVulkanDevice(GGEMSVulkanDeviceSelector::FromIndex(29U),
-                                   std::span{candidates}, display_adapter);
-
-  ASSERT_TRUE(result.has_value());
-  EXPECT_TRUE(result->display_adapter_mismatch);
+  auto result = SelectVulkanDevice(
+    GGEMSVulkanDeviceSelector::FromString("Absent"), std::span{candidates});
+  ASSERT_FALSE(result.has_value());
+  EXPECT_NE(
+    result.error().find("No Vulkan physical device name matches 'Absent'"),
+    std::string::npos);
 }
 
 } // namespace

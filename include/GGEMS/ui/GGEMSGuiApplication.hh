@@ -111,9 +111,9 @@ public:
 
   /*!
    * \brief Processes events and renders until the window closes.
-   *
-   * A frame exception ends the loop and prevents rendering from resuming.
-   *
+   * Each iteration waits out any time remaining in its 1/240-second frame
+   * budget. A frame exception ends the loop and prevents rendering from
+   * resuming.
    * \throws core::GGEMSInternal If initialization has not completed.
    * \throws core::GGEMSRecoverable If rendering fails or a previous frame
    *   failed.
@@ -177,14 +177,13 @@ public:
   [[nodiscard]] auto IsInitialized() const noexcept -> bool;
 
   /*!
-   * \brief Selects automatic matching or a Vulkan device name.
-   *
+   * \brief Requests automatic device-type ranking or a Vulkan device by name.
    * Must be configured before initialization; replaces an index selection.
    *
    * \param[in] selection Case-insensitive auto keyword or nonempty device-name
-   *   query.
+   * query.
    * \throws core::GGEMSRecoverable If a window exists or the selection is
-   *   empty.
+   * empty.
    */
   void SetVulkanDevice(std::string selection);
 

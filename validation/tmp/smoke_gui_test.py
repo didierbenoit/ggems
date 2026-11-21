@@ -91,7 +91,8 @@ try:
     # --------------------------------------------------------------------------
 
     gui = ggems.gui.GGEMSGuiApplication()  # GUI
-    gui.set_vulkan_device(0)  # GUI
+    gui.set_vulkan_device("Intel(R) Graphics")
+    # gui.set_vulkan_device(0)  # GUI
     gui.initialize()  # GUI
 
     gui.submit_last_run_source_snapshot(run)  # GUI

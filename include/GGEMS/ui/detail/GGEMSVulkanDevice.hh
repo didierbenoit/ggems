@@ -240,13 +240,10 @@ private:
    * \brief Selects and retains a device meeting the current GUI requirements.
    *
    * \param[in] device_selector Automatic or explicit device request.
-   * \param[in] display_adapter Optional adapter identity for the window
-   *   monitor.
    * \throws core::GGEMSRecoverable If no acceptable selection is available.
    */
-  auto SelectPhysicalDevice(
-    GGEMSVulkanDeviceSelector const &device_selector,
-    std::optional<GGEMSVulkanDisplayAdapter> const &display_adapter) -> void;
+  auto SelectPhysicalDevice(GGEMSVulkanDeviceSelector const &device_selector)
+    -> void;
 
   /*!
    * \brief Collects surface suitability and identity for one Vulkan device.
@@ -306,17 +303,6 @@ private:
   SupportsSwapchain(vk::raii::PhysicalDevice const &physical_device) const
     -> bool;
 
-  /*!
-   * \brief Warns when known renderer and monitor adapter identities differ.
-   *
-   * \param[in] window Window used to report physical framebuffer dimensions.
-   * \param[in] display_adapter Resolved monitor adapter, when available.
-   */
-  auto WarnIfCrossAdapterPresentation(
-    GLFWwindow *window,
-    std::optional<GGEMSVulkanDisplayAdapter> const &display_adapter) const
-    -> void;
-
   /*! \brief Creates the selected device and its required queue handles. */
   auto CreateLogicalDevice() -> void;
 
@@ -346,9 +332,6 @@ private:
 
   /*! \brief Queue families selected for graphics and presentation. */
   QueueFamilyIndices queue_family_indices_{};
-
-  /*! \brief Capabilities and identity retained for device diagnostics. */
-  GGEMSVulkanDeviceCandidate selected_physical_device_candidate_{};
 
   /*! \brief Device description exposed to the status panel. */
   GGEMSVulkanDeviceStatus status_{};

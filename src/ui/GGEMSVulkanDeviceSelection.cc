@@ -28,7 +28,6 @@
  */
 
 #include <algorithm>
-#include <optional>
 #include <format>
 #include <string_view>
 #include <utility>
@@ -140,26 +139,26 @@ namespace {
 // =============================================================================
 
 /*!
- * \brief Records a chosen device with its display-adapter relationship.
+ * \brief Ranks device types for automatic selection.
  *
- * \param[in] candidate Chosen suitable device.
- * \param[in] reason Selection rationale to retain.
- * \param[in] display_adapter Resolved monitor adapter, when available.
- * \return Device index, rationale, and known adapter mismatch.
+ * \param[in] type Vulkan physical-device category.
+ * \return Higher rank for a more preferred type.
  */
-[[nodiscard]] auto
-MakeSelection(ggems::ui::detail::GGEMSVulkanDeviceCandidate const &candidate,
-              std::string reason,
-              std::optional<ggems::ui::detail::GGEMSVulkanDisplayAdapter> const
-                &display_adapter)
-  -> ggems::ui::detail::GGEMSVulkanDeviceSelection {
-  return ggems::ui::detail::GGEMSVulkanDeviceSelection{
-    .enumeration_index = candidate.enumeration_index,
-    .reason = std::move(reason),
-    .display_adapter_mismatch =
-      ggems::ui::detail::IsVulkanDisplayAdapterMismatch(candidate,
-                                                        display_adapter),
-  };
+[[nodiscard]] auto GetVulkanDeviceTypeRank(vk::PhysicalDeviceType type) noexcept
+  -> std::uint32_t {
+  switch (type) {
+  case vk::PhysicalDeviceType::eIntegratedGpu:
+    return 400U;
+  case vk::PhysicalDeviceType::eDiscreteGpu:
+    return 300U;
+  case vk::PhysicalDeviceType::eVirtualGpu:
+    return 200U;
+  case vk::PhysicalDeviceType::eCpu:
+    return 100U;
+  case vk::PhysicalDeviceType::eOther:
+  default:
+    return 0U;
+  }
 }
 
 // =============================================================================
@@ -170,14 +169,11 @@ MakeSelection(ggems::ui::detail::GGEMSVulkanDeviceCandidate const &candidate,
  *
  * \param[in] candidate Explicitly matched device.
  * \param[in] reason Selection rationale to retain on success.
- * \param[in] display_adapter Resolved monitor adapter, when available.
  * \return Accepted device selection, or its incompatibility diagnostic.
  */
 [[nodiscard]] auto SelectExplicitCandidate(
   ggems::ui::detail::GGEMSVulkanDeviceCandidate const &candidate,
-  std::string reason,
-  std::optional<ggems::ui::detail::GGEMSVulkanDisplayAdapter> const
-    &display_adapter)
+  std::string reason)
   -> std::expected<ggems::ui::detail::GGEMSVulkanDeviceSelection, std::string> {
   if (!candidate.suitable) {
     std::string_view rejection_reason =
@@ -191,7 +187,10 @@ MakeSelection(ggems::ui::detail::GGEMSVulkanDeviceCandidate const &candidate,
       candidate.enumeration_index, candidate.name, rejection_reason)};
   }
 
-  return MakeSelection(candidate, std::move(reason), display_adapter);
+  return ggems::ui::detail::GGEMSVulkanDeviceSelection{
+    .enumeration_index = candidate.enumeration_index,
+    .reason = std::move(reason),
+  };
 }
 } // namespace
 
@@ -224,42 +223,8 @@ auto GGEMSVulkanDeviceSelector::FromIndex(std::uint32_t enumeration_index)
 }
 // =============================================================================
 
-auto GetVulkanDeviceFallbackScore(vk::PhysicalDeviceType type) noexcept
-  -> std::uint32_t {
-  switch (type) {
-  case vk::PhysicalDeviceType::eIntegratedGpu:
-    return 400U;
-  case vk::PhysicalDeviceType::eDiscreteGpu:
-    return 300U;
-  case vk::PhysicalDeviceType::eVirtualGpu:
-    return 200U;
-  case vk::PhysicalDeviceType::eCpu:
-    return 100U;
-  case vk::PhysicalDeviceType::eOther:
-  default:
-    return 0U;
-  }
-}
-
-// =============================================================================
-// =============================================================================
-
-auto IsVulkanDisplayAdapterMismatch(
-  GGEMSVulkanDeviceCandidate const &candidate,
-  std::optional<GGEMSVulkanDisplayAdapter> const &display_adapter) noexcept
-  -> bool {
-  return display_adapter.has_value() &&
-         candidate.platform_adapter_id.has_value() &&
-         candidate.platform_adapter_id.value() != display_adapter->platform_id;
-}
-
-// =============================================================================
-// =============================================================================
-
-auto SelectVulkanDevice(
-  GGEMSVulkanDeviceSelector const &selector,
-  std::span<GGEMSVulkanDeviceCandidate const> candidates,
-  std::optional<GGEMSVulkanDisplayAdapter> const &display_adapter)
+auto SelectVulkanDevice(GGEMSVulkanDeviceSelector const &selector,
+                        std::span<GGEMSVulkanDeviceCandidate const> candidates)
   -> std::expected<GGEMSVulkanDeviceSelection, std::string> {
   if (selector.kind == GGEMSVulkanDeviceSelectorKind::EnumerationIndex) {
     auto candidate = std::ranges::find_if(
@@ -273,8 +238,7 @@ auto SelectVulkanDevice(
         selector.enumeration_index)};
     }
 
-    return SelectExplicitCandidate(*candidate, "explicit enumeration index",
-                                   display_adapter);
+    return SelectExplicitCandidate(*candidate, "explicit enumeration index");
   }
 
   if (selector.kind == GGEMSVulkanDeviceSelectorKind::Name) {
@@ -311,58 +275,31 @@ auto SelectVulkanDevice(
     }
 
     return SelectExplicitCandidate(*matches.front(),
-                                   "explicit case-insensitive name match",
-                                   display_adapter);
+                                   "explicit case-insensitive name match");
   }
 
-  GGEMSVulkanDeviceCandidate const *display_match{nullptr};
-
-  if (display_adapter.has_value()) {
-    for (GGEMSVulkanDeviceCandidate const &candidate : candidates) {
-      if (!candidate.suitable || !candidate.platform_adapter_id.has_value() ||
-          candidate.platform_adapter_id.value() !=
-            display_adapter->platform_id) {
-        continue;
-      }
-
-      if (display_match == nullptr ||
-          GetVulkanDeviceFallbackScore(candidate.type) >
-            GetVulkanDeviceFallbackScore(display_match->type)) {
-        display_match = &candidate;
-      }
-    }
-  }
-
-  if (display_match != nullptr) {
-    return MakeSelection(*display_match, "display adapter match",
-                         display_adapter);
-  }
-
-  GGEMSVulkanDeviceCandidate const *fallback{nullptr};
+  GGEMSVulkanDeviceCandidate const *preferred{nullptr};
 
   for (GGEMSVulkanDeviceCandidate const &candidate : candidates) {
     if (!candidate.suitable) {
       continue;
     }
 
-    if (fallback == nullptr || GetVulkanDeviceFallbackScore(candidate.type) >
-                                 GetVulkanDeviceFallbackScore(fallback->type)) {
-      fallback = &candidate;
+    if (preferred == nullptr || GetVulkanDeviceTypeRank(candidate.type) >
+                                  GetVulkanDeviceTypeRank(preferred->type)) {
+      preferred = &candidate;
     }
   }
 
-  if (fallback == nullptr) {
+  if (preferred == nullptr) {
     return std::unexpected<std::string>{
       "No Vulkan physical device satisfies the GGEMS GuiMode requirements."};
   }
 
-  std::string reason =
-    display_adapter.has_value()
-      ? "automatic fallback: no suitable Vulkan device matches the "
-        "display adapter identity"
-      : "automatic fallback: display adapter identity unavailable";
-
-  return MakeSelection(*fallback, std::move(reason), display_adapter);
+  return GGEMSVulkanDeviceSelection{
+    .enumeration_index = preferred->enumeration_index,
+    .reason = "automatic device-type ranking",
+  };
 }
 
 } // namespace ggems::ui::detail

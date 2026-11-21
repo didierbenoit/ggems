@@ -28,6 +28,7 @@
  */
 
 #include <algorithm>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -39,6 +40,7 @@
 #include <string_view>
 #include <utility>
 #include <vector>
+#include <thread>
 
 /*! \brief Keeps GLFW from selecting a graphics API include boundary. */
 #define GLFW_INCLUDE_NONE
@@ -415,14 +417,22 @@ void GGEMSGuiApplication::Run() {
 
   GGEMS_INFOEX("Gui", 1, "GGEMS GuiMode event loop started.");
 
+  using Clock = std::chrono::steady_clock;
+  constexpr auto frame_period = std::chrono::ceil<Clock::duration>(
+    std::chrono::duration<double>{1.0 / 240.0});
+
   try {
     while (glfwWindowShouldClose(window_) == GLFW_FALSE) {
+      auto const frame_start = Clock::now();
+
       glfwPollEvents();
 
       bool framebuffer_resized = framebuffer_resized_;
       framebuffer_resized_ = false;
 
       RenderFrame(framebuffer_resized);
+
+      std::this_thread::sleep_until(frame_start + frame_period);
     }
   } catch (...) {
     rendering_failed_ = true;

@@ -106,7 +106,7 @@ try:
     run.set_world(world)
     run.set_random(random)
     run.add_source(cb_source)
-    run.set_observer(observer)  # GUI
+    run.set_observer(observer)
     # run.set_time(0.0, 1.0, 1.0, "s")
     run.initialize()
 
