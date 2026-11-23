@@ -577,8 +577,9 @@ auto GGEMSVulkanSceneRenderer::ClearParticleTraces() -> void {
 // -----------------------------------------------------------------------------
 
 auto GGEMSVulkanSceneRenderer::SetGeometryScene(
-  std::shared_ptr<render::GGEMSGeometryScene const> scene) -> void {
-  geometry_.SetScene(std::move(scene));
+  std::shared_ptr<render::GGEMSGeometryScene const> scene, bool same_topology)
+  -> void {
+  geometry_.SetScene(std::move(scene), same_topology);
 }
 
 } // namespace ggems::ui

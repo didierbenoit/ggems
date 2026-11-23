@@ -28,13 +28,11 @@
 #ifdef GGEMS_WITH_IMGUI
 
 #include <cstdint>
-#include <memory>
 #include <string>
 
 #include <pybind11/pybind11.h>
 
 #include "GGEMS/GGEMSRun.hh"
-#include "GGEMS/observer/GGEMSTransportObserver.hh"
 #include "GGEMS/ui/GGEMSGuiApplication.hh"
 
 namespace py = pybind11;
@@ -67,38 +65,15 @@ void BindGui(py::module_ &module) {
            &ggems::ui::GGEMSGuiApplication::SetVulkanDevice),
          py::arg("selection"))
 
-    .def("initialize", &ggems::ui::GGEMSGuiApplication::Initialize)
+    .def("capture_run", &ggems::ui::GGEMSGuiApplication::CaptureRun,
+         py::arg("run"),
+         "Capture this Run's committed geometry, sources and optional "
+         "trajectories. The viewer may be uninitialized.")
 
-    .def("run", &ggems::ui::GGEMSGuiApplication::Run,
-         py::call_guard<py::gil_scoped_release>())
-
-    .def("submit_last_run_source_snapshot",
-         &ggems::ui::GGEMSGuiApplication::SubmitLastRunSourceSnapshot,
-         py::arg("run"))
-
-    .def("submit_run_geometry",
-         &ggems::ui::GGEMSGuiApplication::SubmitRunGeometry, py::arg("run"),
-         "Display a snapshot of the Run's current host World. Submit again "
-         "after a geometry update to display the new pose.")
-
-    .def(
-      "submit_particle_traces_from_observer",
-      [](ggems::ui::GGEMSGuiApplication &application,
-         std::shared_ptr<ggems::core::observer::GGEMSTransportObserver> const
-           &observer) -> void {
-        if (observer == nullptr) {
-          throw py::value_error(
-            "submit_particle_traces_from_observer expects a non-null "
-            "GGEMSTransportObserver.");
-        }
-        application.SubmitParticleTracesFromObserver(*observer);
-      },
-      py::arg("observer"))
-
-    .def("clear_particle_traces",
-         &ggems::ui::GGEMSGuiApplication::ClearParticleTraces)
-
-    .def("is_initialized", &ggems::ui::GGEMSGuiApplication::IsInitialized);
+    .def("show", &ggems::ui::GGEMSGuiApplication::Show,
+         py::call_guard<py::gil_scoped_release>(),
+         "Initialize the viewer if needed and display it until the window "
+         "closes.");
 }
 
 #endif

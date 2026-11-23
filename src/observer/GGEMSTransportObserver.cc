@@ -866,6 +866,7 @@ auto GGEMSTransportObserver::SetMaxStoredRecordCount(
   max_stored_record_count_ = max_stored_record_count;
 
   if (records_.size() > max_stored_record_count_) {
+    ++result_revision_;
     records_.resize(max_stored_record_count_);
     counters_.record_count = static_cast<std::uint32_t>(records_.size());
   }
@@ -907,6 +908,7 @@ auto GGEMSTransportObserver::ClearCapturedPrimary() noexcept
 // -----------------------------------------------------------------------------
 
 auto GGEMSTransportObserver::Clear() noexcept -> void {
+  ++result_revision_;
   run_result_logical_counters_ = GGEMSObserverRunResultCounters{};
   counters_ = GGEMSObserverCounters{};
   records_.clear();
@@ -920,6 +922,8 @@ auto GGEMSTransportObserver::CommitRunResult(
             candidate.run_result_logical_counters_);
   std::swap(counters_, candidate.counters_);
   records_.swap(candidate.records_);
+  ++result_revision_;
+  ++candidate.result_revision_;
 }
 
 // -----------------------------------------------------------------------------
@@ -950,13 +954,17 @@ auto GGEMSTransportObserver::AccumulateRunResult(
       "records.");
   }
 
+  ++result_revision_;
+
   CheckedAccumulateRunResultCounter(
     run_result_logical_counters_.record_count, logical_counters.record_count,
     "Observer logical record aggregation overflows uint64.");
+
   CheckedAccumulateRunResultCounter(
     run_result_logical_counters_.overflow_count,
     logical_counters.overflow_count,
     "Observer logical overflow aggregation overflows uint64.");
+
   CheckedAccumulateRunResultCounter(
     run_result_logical_counters_.captured_primary_count,
     logical_counters.captured_primary_count,

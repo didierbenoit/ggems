@@ -135,12 +135,9 @@ protected:
 
   auto MakeLegacyLayout() -> void {
     Settle();
-    workbench_.show_scene_panel = true;
     workbench_.show_inspector_panel = true;
     Settle();
-    auto const left = Window(detail::k_status_window_name)->DockId;
     auto const right = Window(detail::k_volumes_window_name)->DockId;
-    ImGui::DockBuilderDockWindow(detail::k_scene_window_name, left);
     ImGui::DockBuilderDockWindow(detail::k_inspector_window_name, right);
     ImGui::DockBuilderDockWindow(detail::k_camera_window_name, right);
     ImGui::DockBuilderFinish(detail::GetMainDockspaceID());
@@ -152,11 +149,10 @@ protected:
     return window != nullptr ? window->DockId : 0U;
   }
 
-  [[nodiscard]] static auto OtherDocks() -> std::array<ImGuiID, 5> {
+  [[nodiscard]] static auto OtherDocks() -> std::array<ImGuiID, 4> {
     return {
       DockID(detail::k_output_window_name),
       DockID(detail::k_status_window_name),
-      DockID(detail::k_scene_window_name),
       DockID(detail::k_viewport_window_name),
       DockID(detail::k_inspector_window_name),
     };
@@ -204,17 +200,24 @@ TEST_F(GGEMSImGuiLayout, FreshLayoutSelectsStatusAndSource) {
             Window(detail::k_viewport_window_name)->Pos.x);
   EXPECT_GT(Window(detail::k_output_window_name)->Pos.y,
             Window(detail::k_viewport_window_name)->Pos.y);
-  EXPECT_FALSE(workbench_.show_scene_panel);
   EXPECT_FALSE(workbench_.show_inspector_panel);
-  EXPECT_EQ(Window(detail::k_scene_window_name), nullptr);
   EXPECT_EQ(Window(detail::k_inspector_window_name), nullptr);
 
   Restart(Save());
   Settle();
   ExpectSelectedTab(detail::k_status_window_name);
   ExpectSelectedTab(detail::k_source_window_name);
-  EXPECT_FALSE(workbench_.show_scene_panel);
   EXPECT_FALSE(workbench_.show_inspector_panel);
+}
+
+TEST_F(GGEMSImGuiLayout, ObsoleteSceneSettingsDoNotReopenTheWindow) {
+  Settle();
+  auto const docks = OtherDocks();
+  Restart(Save() + "\n[Window][###GGEMS.Scene]\nPos=80,60\nSize=420,300\n"
+                   "Collapsed=0\n");
+  Settle();
+  EXPECT_EQ(Window("GGEMS Scene###GGEMS.Scene"), nullptr);
+  EXPECT_EQ(OtherDocks(), docks);
 }
 
 TEST_F(GGEMSImGuiLayout, ManualTabSelectionSurvivesFramesAndRestart) {
@@ -298,7 +301,7 @@ TEST_F(GGEMSImGuiLayout, LegacyLayoutAdmitsOnlyMissingExplorerPanels) {
       Settle();
     }
     auto const expected_dock =
-      DockID(floating_inspector ? detail::k_scene_window_name
+      DockID(floating_inspector ? detail::k_status_window_name
                                 : detail::k_inspector_window_name);
     auto const other_docks = OtherDocks();
     auto const camera_dock = DockID(detail::k_camera_window_name);
@@ -307,7 +310,6 @@ TEST_F(GGEMSImGuiLayout, LegacyLayoutAdmitsOnlyMissingExplorerPanels) {
     Restart(
       WithoutWindow(WithoutWindow(Save(), "GGEMS.Source]"), "GGEMS.Volumes]"));
     Settle();
-    EXPECT_TRUE(workbench_.show_scene_panel);
     EXPECT_TRUE(workbench_.show_inspector_panel);
     EXPECT_EQ(OtherDocks(), other_docks);
     EXPECT_EQ(DockID(detail::k_camera_window_name), camera_dock);
@@ -424,7 +426,6 @@ TEST_F(GGEMSImGuiLayout, ViewResetLayoutRebuildsTabsAndPanelVisibility) {
   ImGui::DockBuilderDockWindow(detail::k_camera_window_name, 0U);
   workbench_.show_camera_panel = false;
   workbench_.show_output_panel = false;
-  workbench_.show_scene_panel = false;
   Settle();
 
   auto const *menu_bar = Window("##MainMenuBar");
@@ -445,7 +446,6 @@ TEST_F(GGEMSImGuiLayout, ViewResetLayoutRebuildsTabsAndPanelVisibility) {
 
   EXPECT_TRUE(workbench_.show_output_panel);
   EXPECT_TRUE(workbench_.show_status_panel);
-  EXPECT_FALSE(workbench_.show_scene_panel);
   EXPECT_TRUE(workbench_.show_viewport_panel);
   EXPECT_FALSE(workbench_.show_inspector_panel);
   EXPECT_TRUE(workbench_.show_camera_panel);
@@ -455,7 +455,6 @@ TEST_F(GGEMSImGuiLayout, ViewResetLayoutRebuildsTabsAndPanelVisibility) {
   ExpectSelectedTab(detail::k_source_window_name);
   Restart(Save());
   Settle();
-  EXPECT_FALSE(workbench_.show_scene_panel);
   EXPECT_FALSE(workbench_.show_inspector_panel);
   ExpectSelectedTab(detail::k_status_window_name);
   ExpectSelectedTab(detail::k_source_window_name);

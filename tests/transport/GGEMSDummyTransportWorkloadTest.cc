@@ -334,7 +334,7 @@ TEST_F(GGEMSDummyTransportWorkloadTest, CapturesFirstPrimaryHistories) {
 
   constexpr std::uint32_t k_observed_primary_count{2U};
   constexpr std::uint32_t k_observer_record_capacity{4'096U};
-  constexpr std::uint64_t k_run_id{42ULL};
+  constexpr std::uint32_t k_run_id{42U};
   constexpr std::uint64_t k_projection_history_offset{10'000'000ULL};
 
   ggems::core::transport::GGEMSDummyTransportWorkload workload{
@@ -627,7 +627,7 @@ TEST_F(GGEMSDummyTransportWorkloadTest,
     0U,           64U};
 
   ggems::core::transport::GGEMSDummyTransportRunConfig config{};
-  config.run_id = 1ULL;
+  config.run_id = 1U;
   config.total_primary_count = 3U;
   config.projection_history_offset = k_global_begin;
   config.device_primary_offset = 0ULL;
@@ -653,7 +653,7 @@ TEST_F(GGEMSDummyTransportWorkloadTest,
 
   ExpectCapturedHistories(first_report, first_expected);
 
-  config.run_id = 2ULL;
+  config.run_id = 2U;
   config.total_primary_count = 5U;
   config.device_primary_offset = 3ULL;
 
@@ -786,7 +786,7 @@ TEST_F(GGEMSDummyTransportWorkloadTest,
     0U,      k_observer_capacity};
 
   ggems::core::transport::GGEMSDummyTransportRunConfig config{};
-  config.run_id = 91ULL;
+  config.run_id = 91U;
   config.total_primary_count = 5U;
   config.projection_history_offset = k_global_begin;
   config.device_primary_offset = 1ULL;
@@ -824,7 +824,7 @@ TEST_F(GGEMSDummyTransportWorkloadTest,
     1ULL, 2ULL, 0ULL, 1ULL, 2ULL};
 
   for (std::size_t index = 0U; index < source_records.size(); ++index) {
-    EXPECT_EQ(source_records[index].run_id, 91ULL);
+    EXPECT_EQ(source_records[index].run_id, 91U);
     EXPECT_EQ(source_records[index].global_primary_id,
               k_global_begin + 1ULL + static_cast<std::uint64_t>(index));
     EXPECT_EQ(source_records[index].source_index,
@@ -1015,7 +1015,7 @@ TEST_F(GGEMSDummyTransportWorkloadTest,
   constexpr std::uint32_t k_test_primary_count{128U};
   constexpr std::uint32_t k_captured_primary_count{2U};
   constexpr std::uint32_t k_observer_record_capacity{512U};
-  constexpr std::uint64_t k_first_run_id{17ULL};
+  constexpr std::uint32_t k_first_run_id{17U};
   constexpr std::uint64_t k_first_history_offset{100'000ULL};
   constexpr std::uint64_t k_random_stream_offset{1'024ULL};
 
@@ -1030,7 +1030,7 @@ TEST_F(GGEMSDummyTransportWorkloadTest,
 
   auto expect_report =
     [&](ggems::core::transport::GGEMSDummyTransportRunReport const &report,
-        std::uint64_t expected_run_id,
+        std::uint32_t expected_run_id,
         std::uint64_t expected_history_offset) -> void {
     EXPECT_EQ(report.counters.consumed_primary_count, k_test_primary_count);
     EXPECT_EQ(report.counters.completed_history_count, k_test_primary_count);

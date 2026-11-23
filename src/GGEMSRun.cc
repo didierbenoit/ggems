@@ -28,6 +28,7 @@
  */
 
 #include <filesystem>
+#include <limits>
 #include <algorithm>
 #include <memory>
 #include <mutex>
@@ -256,8 +257,56 @@ GGEMSRun::~GGEMSRun() = default;
 
 auto GGEMSRun::GetLastSourceRunSnapshot() const
   -> std::optional<sources::GGEMSSourceRunSnapshot> {
-  std::scoped_lock lock{source_run_snapshot_mutex_};
-  return last_source_run_snapshot_;
+  std::scoped_lock lock{completed_run_mutex_};
+
+  if (last_run_) {
+    return last_run_->sources;
+  }
+
+  return std::nullopt;
+}
+
+// -----------------------------------------------------------------------------
+
+auto GGEMSRun::CaptureLastRun() const -> CompletedRun {
+  std::scoped_lock lock{completed_run_mutex_};
+
+  if (!last_run_) {
+    throw GGEMSRecoverable(
+      "Cannot capture a Run before its first successful completion.");
+  }
+
+  if (last_observer_revision_ &&
+      *last_observer_revision_ != observer_->GetResultRevision()) {
+    throw GGEMSRecoverable(
+      "The completed Run's Observer records were modified before capture.");
+  }
+
+  auto result = *last_run_;
+
+  if (last_observer_revision_) {
+    result.observer_records = observer_->GetRecords();
+  }
+
+  return result;
+}
+
+// -----------------------------------------------------------------------------
+
+auto GGEMSRun::PublishCompletedRun(
+  std::uint32_t run_id, sources::GGEMSSourceRunSnapshot snapshot,
+  observer::GGEMSTransportObserver *observer_result) -> void {
+
+  if (observer_result != nullptr) {
+    observer_->CommitRunResult(*observer_result);
+  }
+
+  last_observer_revision_ = observer_ && observer_->GetRecordCount() != 0U
+                              ? std::optional{observer_->GetResultRevision()}
+                              : std::nullopt;
+
+  last_run_.emplace(run_id, has_time_configuration_, std::move(snapshot),
+                    prepared_geometry_);
 }
 
 // -----------------------------------------------------------------------------
@@ -479,6 +528,10 @@ auto GGEMSRun::Initialize() -> void {
   std::filesystem::path const kernel_root{GGEMS_KERNEL_ROOT};
 
   auto scene_records = BuildSceneRecords(world_.get());
+  auto prepared_geometry =
+    world_ ? std::make_shared<geometry::GGEMSWorld::PublishedGeometry const>(
+               world_->BuildPublishedGeometry())
+           : nullptr;
 
   std::vector<std::unique_ptr<transport::GGEMSTransportWorkload>>
     new_transport_workloads;
@@ -508,7 +561,7 @@ auto GGEMSRun::Initialize() -> void {
   transport_workloads_.swap(new_transport_workloads);
   source_configuration_snapshot_ = std::move(new_source_configuration);
   source_population_planner_ = std::move(new_source_population_planner);
-  next_run_id_ = 0ULL;
+  reserved_run_count_ = 0ULL;
   current_time_ps_.store(has_time_configuration_ ? time_start_ps_ : 0ULL);
 
   for (auto const &source : sources_) {
@@ -517,6 +570,7 @@ auto GGEMSRun::Initialize() -> void {
 
   analytical_material_ids_ = std::move(scene_records.analytical_material_ids);
   mesh_material_ids_ = std::move(scene_records.mesh_material_ids);
+  prepared_geometry_ = std::move(prepared_geometry);
 
   if (world_) {
     world_->FreezeStructure();
@@ -549,12 +603,20 @@ auto GGEMSRun::UpdateGeometry() -> void {
   auto const auxiliary =
     world_->BuildAnalyticAuxiliaryBuffer(mesh_material_ids_);
 
+  auto placements = world_->BuildPublishedGeometry();
+  auto const prepared =
+    placements == *prepared_geometry_
+      ? prepared_geometry_
+      : std::make_shared<geometry::GGEMSWorld::PublishedGeometry const>(
+          std::move(placements));
+
   geometry_ready_ = false;
 
   for (auto &workload : transport_workloads_) {
     workload->UploadGeometry(analytical, voxels, auxiliary);
   }
 
+  prepared_geometry_ = prepared;
   geometry_ready_ = true;
 }
 
@@ -583,7 +645,11 @@ auto GGEMSRun::Run() -> void {
 
   GGEMSTimeWindow const time_window = GetCurrentTimeWindowPicoSecond();
 
-  std::uint64_t const run_id = next_run_id_;
+  if (reserved_run_count_ > std::numeric_limits<std::uint32_t>::max()) {
+    throw GGEMSRecoverable("GGEMSRun has exhausted its Run IDs.");
+  }
+
+  auto const run_id = static_cast<std::uint32_t>(reserved_run_count_);
 
   auto population_candidate =
     source_population_planner_->BuildCandidate(time_window);
@@ -626,7 +692,7 @@ auto GGEMSRun::Run() -> void {
       observer_result_candidate = observer_->CreateRunResultCandidate();
     }
 
-    std::unique_lock snapshot_lock{source_run_snapshot_mutex_};
+    std::unique_lock snapshot_lock{completed_run_mutex_};
 
     GGEMS_INFO("Core",
                "GGEMSRun projection {} completed as an empty time window "
@@ -634,13 +700,11 @@ auto GGEMSRun::Run() -> void {
                run_id, time_window.start_ps, time_window.stop_ps);
 
     source_population_planner_->CommitCandidate(population_candidate);
-    ++next_run_id_;
+    ++reserved_run_count_;
 
-    if (observer_result_candidate != nullptr) {
-      observer_->CommitRunResult(*observer_result_candidate);
-    }
+    PublishCompletedRun(run_id, std::move(source_snapshot),
+                        observer_result_candidate.get());
 
-    last_source_run_snapshot_ = std::move(source_snapshot);
     current_time_ps_.store(time_window.stop_ps);
     return;
   }
@@ -685,7 +749,7 @@ auto GGEMSRun::Run() -> void {
     primary_stream_.PrepareRun(run_id, total_primary_count);
   std::uint64_t const reserved_primary_count =
     primary_view.source_primary_count;
-  ++next_run_id_;
+  ++reserved_run_count_;
 
   for (auto &config : transport_configs) {
     config.projection_history_offset = primary_view.global_history_offset;
@@ -842,7 +906,7 @@ auto GGEMSRun::Run() -> void {
     }
   }
 
-  std::unique_lock snapshot_lock{source_run_snapshot_mutex_};
+  std::unique_lock snapshot_lock{completed_run_mutex_};
 
   if (!observer_dump.empty()) {
     GGEMS_INFO("Observer", "{}", observer_dump);
@@ -852,11 +916,8 @@ auto GGEMSRun::Run() -> void {
 
   source_population_planner_->CommitCandidate(population_candidate);
 
-  if (observer_result_candidate != nullptr) {
-    observer_->CommitRunResult(*observer_result_candidate);
-  }
-
-  last_source_run_snapshot_ = std::move(source_snapshot);
+  PublishCompletedRun(run_id, std::move(source_snapshot),
+                      observer_result_candidate.get());
 
   current_time_ps_.store(time_window.stop_ps);
 }

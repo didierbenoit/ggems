@@ -559,7 +559,44 @@ TEST_F(GGEMSImGuiViewportInput, ToolbarDragAndWheelNeverAcquireSceneInput) {
   }
 }
 
+TEST_F(GGEMSImGuiViewportInput, RunSliderScrubsAllCapturesWithoutCameraInput) {
+  constexpr std::size_t k_capture_count = 30U;
+  workbench_.run_count = k_capture_count;
+  workbench_.run_index = k_capture_count - 1U;
+  Frame();
+  Frame();
+  auto const image = ImageBounds(ImTextureID{1});
+  float const slider_center_y = image.Min.y - ImGui::GetStyle().ItemSpacing.y -
+                                (0.5F * ImGui::GetFrameHeight());
+  auto &imgui_io = ImGui::GetIO();
+  imgui_io.AddMousePosEvent(image.Min.x + 1.0F, slider_center_y);
+  Frame();
+  imgui_io.AddMouseWheelEvent(0.0F, 1.0F);
+  auto const wheel = Frame();
+  EXPECT_FALSE(wheel.cursor_pixels);
+  EXPECT_FLOAT_EQ(wheel.zoom_delta, 0.0F);
+  imgui_io.AddMouseButtonEvent(ImGuiMouseButton_Left, true);
+  ExpectNoMouseMotion(Frame());
+  EXPECT_EQ(workbench_.run_index, 0U);
+  for (std::size_t index = 0U; index < workbench_.run_count; ++index) {
+    float const fraction =
+      (static_cast<float>(index) + 0.5F) / static_cast<float>(k_capture_count);
+    imgui_io.AddMousePosEvent(image.Min.x + (image.GetWidth() * fraction),
+                              slider_center_y);
+    auto const held = Frame();
+    EXPECT_EQ(workbench_.run_index, index);
+    EXPECT_FALSE(held.cursor_pixels);
+    ExpectNoMouseMotion(held);
+  }
+  auto const center = image.GetCenter();
+  imgui_io.AddMousePosEvent(center.x, center.y);
+  ExpectNoMouseMotion(Frame());
+  imgui_io.AddMouseButtonEvent(ImGuiMouseButton_Left, false);
+  ExpectNoMouseMotion(Frame());
+}
+
 TEST_F(GGEMSImGuiViewportInput, ToolbarScalesAndSceneCoordinatesFollowResize) {
+  workbench_.run_count = 2U;
   auto &io = ImGui::GetIO();
   for (float const scale : {1.0F, 1.5F, 2.0F}) {
     ImGui::GetStyle() = ggems::ui::BuildGGEMSStyle(1.0F, scale);

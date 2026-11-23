@@ -47,9 +47,6 @@ inline constexpr char const *k_output_window_name =
 inline constexpr char const *k_status_window_name =
   "GGEMS Status###GGEMS.Status";
 
-/*! \brief Display label and persistent ID of the scene panel. */
-inline constexpr char const *k_scene_window_name = "GGEMS Scene###GGEMS.Scene";
-
 /*! \brief Display label and persistent ID of the Source panel. */
 inline constexpr char const *k_source_window_name =
   "GGEMS Source###GGEMS.Source";
@@ -72,32 +69,28 @@ inline constexpr char const *k_camera_window_name =
 
 /*!
  * \brief Returns the persistent main docking-node identity.
- *
  * \return Docking-node ID used by layout construction and restoration.
  */
 [[nodiscard]] auto GetMainDockspaceID() -> ImGuiID;
 
 /*!
  * \brief Checks for a usable saved panel placement.
- *
  * \return True when at least one panel has usable window settings.
  */
 [[nodiscard]] auto HasSavedLayout() -> bool;
 
 /*!
  * \brief Restores panel placements or creates the default docking layout.
- *
  * Existing placements are preserved. Missing Source and Volumes panels join
- * an available saved side dock; legacy panels with usable settings reopen.
+ * an available saved side dock. Saved Inspector placement restores visibility.
  * \param[in] dockspace_size Available dockspace size in logical UI pixels.
- * \param[in,out] workbench Panel visibility admitting retained legacy panels.
+ * \param[in,out] workbench Panel visibility restored from saved settings.
  */
 auto InitializeLayout(ImVec2 const &dockspace_size,
                       GGEMSWorkbenchState &workbench) -> void;
 
 /*!
  * \brief Restores admitted dock selections after initial windows open.
- *
  * Call after submitting the first frame's panels or resetting the layout.
  * Saved selections and the default tabs survive automatic opening focus.
  */
@@ -105,14 +98,12 @@ auto RestoreInitialDockTabs() -> void;
 
 /*!
  * \brief Replaces the main docking tree with the default panel layout.
- *
  * \param[in] dockspace_size Available dockspace size in logical UI pixels.
  */
 auto BuildDefaultLayout(ImVec2 const &dockspace_size) -> void;
 
 /*!
  * \brief Clears saved panel placements and requests layout persistence.
- *
  * \param[in] dockspace_size Logical UI extent for the rebuilt default layout.
  */
 auto ResetLayout(ImVec2 const &dockspace_size) -> void;

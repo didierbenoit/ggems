@@ -45,9 +45,9 @@
 #include <vector>
 #include <set>
 #include <optional>
+#include <memory>
 
 #include "GGEMS/GGEMSException.hh"
-#include "GGEMS/geometry/GGEMSAnalyticOccurrenceRecord.hh"
 #include "GGEMS/geometry/GGEMSBox.hh"
 #include "GGEMS/geometry/GGEMSCons.hh"
 #include "GGEMS/geometry/GGEMSEllipsoid.hh"
@@ -874,15 +874,17 @@ auto AnonymousBounds(GGEMSMeshData const &data, std::size_t first,
 /*!
  * \brief Captures source-order ranges, absolute offsets and posed bounds.
  * \param[in,out] occurrence Physical mesh placement receiving the ranges.
- * \param[in] mesh Attached mesh with its current component translations.
+ * \param[in] mesh Attached mesh supplying the immutable import and style.
+ * \param[in] offsets Local component translations in OBJ declaration order.
  * \param[in] pose Current composed mesh-to-World pose.
  * \param[in] asset_index Index of the shared import retained by the scene.
  */
 auto DescribeIndexedMesh(GGEMSGeometryOccurrence &occurrence,
-                         GGEMSMesh const &mesh, GGEMSWorld::Pose const &pose,
+                         GGEMSMesh const &mesh,
+                         std::span<Position3PM const> offsets,
+                         GGEMSWorld::Pose const &pose,
                          std::uint32_t asset_index) -> void {
   auto const &data = mesh.GetData();
-  auto const offsets = mesh.GetComponentTranslations();
 
   DescribePose(occurrence, pose);
   occurrence.shape_name = "Mesh";
@@ -973,6 +975,30 @@ auto DescribeIndexedMesh(GGEMSGeometryOccurrence &occurrence,
 }
 
 /*!
+ * \brief Places an immutable regular grid and computes its World bounds.
+ * \param[in,out] occurrence Grid occurrence receiving the pose and bounds.
+ * \param[in] pose Published or current host placement.
+ * \param[in] size_m Grid dimensions in meters.
+ */
+auto DescribeVoxelPlacement(GGEMSGeometryOccurrence &occurrence,
+                            GGEMSWorld::Pose const &pose,
+                            std::array<double, 3> const &size_m) -> void {
+  DescribePose(occurrence, pose);
+
+  for (std::size_t row = 0; row < 3; ++row) {
+    double half = 0.0;
+
+    for (std::size_t column = 0; column < 3; ++column) {
+      half += std::abs(occurrence.orientation[(3U * row) + column]) *
+              size_m[column] * 0.5;
+    }
+
+    occurrence.minimum_m[row] = occurrence.position_m[row] - half;
+    occurrence.maximum_m[row] = occurrence.position_m[row] + half;
+  }
+}
+
+/*!
  * \brief Captures grid metadata, bounds, and all mapped central-plane cells.
  * \param[in,out] occurrence The single physical voxelized occurrence.
  * \param[in] volume Immutable imported grid and local Material palette.
@@ -1020,8 +1046,6 @@ auto DescribeVoxelized(GGEMSGeometryOccurrence &occurrence,
   occurrence.shape_name = "VoxelizedVolume";
   occurrence.name = volume.GetName();
 
-  DescribePose(occurrence, pose);
-
   for (std::size_t axis = 0; axis < 3; ++axis) {
     if (counts[axis] > std::numeric_limits<std::uint32_t>::max()) {
       throw ggems::core::GGEMSRecoverable(
@@ -1051,17 +1075,7 @@ auto DescribeVoxelized(GGEMSGeometryOccurrence &occurrence,
       Property(std::format("Size {}", axis_name), size[axis]));
   }
 
-  for (std::size_t row = 0; row < 3; ++row) {
-    double half = 0.0;
-
-    for (std::size_t column = 0; column < 3; ++column) {
-      half += std::abs(occurrence.orientation[(3U * row) + column]) *
-              slices.size_m[column] * 0.5;
-    }
-
-    occurrence.minimum_m[row] = occurrence.position_m[row] - half;
-    occurrence.maximum_m[row] = occurrence.position_m[row] + half;
-  }
+  DescribeVoxelPlacement(occurrence, pose, slices.size_m);
 
   for (std::uint32_t plane = 0U; plane < 3U; ++plane) {
     std::vector<std::vector<std::uint32_t>> groups(slices.mappings.size());
@@ -1091,9 +1105,11 @@ auto DescribeVoxelized(GGEMSGeometryOccurrence &occurrence,
 
     for (std::size_t mapping = 0U; mapping < groups.size(); ++mapping) {
       auto const &cells = groups[mapping];
+
       if (cells.empty()) {
         continue;
       }
+
       if (cells.size() >
           std::numeric_limits<std::uint32_t>::max() - visible_cells.size()) {
         throw ggems::core::GGEMSRecoverable(
@@ -1114,7 +1130,9 @@ auto DescribeVoxelized(GGEMSGeometryOccurrence &occurrence,
     }
   }
 
-  occurrence.voxel_slices = std::move(slices);
+  occurrence.voxel_slices =
+    std::make_shared<GGEMSGeometryVoxelSlices const>(std::move(slices));
+
   return mesh;
 }
 
@@ -1432,6 +1450,44 @@ namespace ggems::render {
 
 auto BuildGeometryScene(geometry::GGEMSWorld const &world)
   -> GGEMSGeometryScene {
+  return BuildGeometryScene(world, world.BuildPublishedGeometry());
+}
+
+// -----------------------------------------------------------------------------
+
+auto BuildGeometryScene(
+  geometry::GGEMSWorld const &world,
+  geometry::GGEMSWorld::PublishedGeometry const &placements,
+  GGEMSGeometryScene const *previous) -> GGEMSGeometryScene {
+
+  if (placements.size() != world.GetVolumeCount()) {
+    throw core::GGEMSRecoverable(
+      "Published placements do not match the World.");
+  }
+
+  if (previous != nullptr) {
+    auto scene = *previous;
+
+    for (std::size_t index = 0; index < placements.size(); ++index) {
+      auto &occurrence = scene.occurrences[index + 1U];
+      auto const &[pose, offsets] = placements[index];
+      occurrence.local_to_world = Transform(pose);
+
+      if (auto const *mesh = world.GetMeshVolume(index)) {
+        DescribeIndexedMesh(occurrence, *mesh, offsets, pose,
+                            occurrence.indexed_mesh->asset_index);
+      } else if (occurrence.voxel_slices) {
+        DescribeVoxelPlacement(occurrence, pose,
+                               occurrence.voxel_slices->size_m);
+      } else {
+        DescribePlacement(occurrence, pose, *world.GetVolumeMaterial(index),
+                          ShapeEnvelope(world.GetVolume(index)));
+      }
+    }
+
+    return scene;
+  }
+
   GGEMSGeometryScene scene;
   auto const half = world.GetHalfExtentPM();
 
@@ -1457,15 +1513,16 @@ auto BuildGeometryScene(geometry::GGEMSWorld const &world)
                     {.position_pm = {}, .rotation = {}}, world.GetMaterial(),
                     AxisEnvelope(half));
 
-  auto const links = world.BuildOccurrenceRecords();
-
+  std::vector<std::uint32_t> voxel_cells;
   std::vector<std::pair<std::size_t, std::uint32_t>> mesh_sources;
   std::map<GGEMSMeshData const *, std::uint32_t> indexed_shapes;
+
   for (std::size_t index = 0; index < world.GetVolumeCount(); ++index) {
-    auto const pose = world.BuildVolumePose(index);
+    auto const &[pose, offsets] = placements[index];
+
     scene.occurrences.push_back({
       .volume_id = static_cast<std::uint32_t>(index) + 1U,
-      .parent_volume_id = links[index].parent_volume_id,
+      .parent_volume_id = world.GetParentVolumeId(index),
       .mesh_index = 0U,
       .local_to_world = Transform(pose),
       .shape_name = {},
@@ -1500,12 +1557,12 @@ auto BuildGeometryScene(geometry::GGEMSWorld const &world)
         scene.mesh_assets.push_back(mesh->ShareData());
       }
 
-      DescribeIndexedMesh(occurrence, *mesh, pose,
+      DescribeIndexedMesh(occurrence, *mesh, offsets, pose,
                           scene.meshes[occurrence.mesh_index].shape.header[1]);
     } else if (auto const *voxelized = world.GetVoxelizedVolume(index)) {
       occurrence.mesh_index = static_cast<std::uint32_t>(scene.meshes.size());
       scene.meshes.push_back(
-        DescribeVoxelized(occurrence, *voxelized, pose, scene.voxel_cells));
+        DescribeVoxelized(occurrence, *voxelized, pose, voxel_cells));
     } else {
       auto const &shape = world.GetVolume(index);
 
@@ -1542,6 +1599,9 @@ auto BuildGeometryScene(geometry::GGEMSWorld const &world)
   BuildGroupMemberships(scene);
   BuildGroupInspection(world, scene);
   BuildRootEntries(scene);
+
+  scene.voxel_cells =
+    std::make_shared<std::vector<std::uint32_t> const>(std::move(voxel_cells));
 
   return scene;
 }

@@ -249,7 +249,7 @@ __kernel void particle_stream_transport(
   __global GGEMSObserverConfigRecord const *observer_config,
   volatile __global GGEMSObserverCounters *observer_counters,
   __global GGEMSObserverRecord *observer_records, uint observer_record_capacity,
-  ulong run_id, uint worker_count,
+  uint run_id, uint worker_count,
   __global GGEMSEnergyDistributionRecord const *energy_distribution_records,
   __global ulong const *energy_values_micro_eV,
   __global ulong const *cumulative_ticket_upper,

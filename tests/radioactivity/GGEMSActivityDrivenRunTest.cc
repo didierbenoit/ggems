@@ -390,6 +390,7 @@ TEST_F(GGEMSActivityDrivenRunTest,
   EXPECT_EQ(empty_snapshot->GetRanges()[1U].primary_count, 0ULL);
   EXPECT_EQ(empty_snapshot->GetRecords()[0U].time_start_ps, 0ULL);
   EXPECT_EQ(empty_snapshot->GetRecords()[0U].time_stop_ps, k_second_ps);
+  auto const empty_capture = run.CaptureLastRun();
 
   ASSERT_NO_THROW(count_source->SetPrimaryCount(1ULL));
   ASSERT_NO_THROW(run.Run());
@@ -414,6 +415,14 @@ TEST_F(GGEMSActivityDrivenRunTest,
             expected_activity_primary_count);
   EXPECT_EQ(source_records.back().source_index, 1U);
   EXPECT_EQ(run.GetCurrentTimePicoSecond(), 2ULL * k_second_ps);
+  EXPECT_EQ(empty_capture.run_id, 0U);
+  EXPECT_TRUE(empty_capture.scheduled);
+  EXPECT_TRUE(empty_capture.observer_records.empty());
+  EXPECT_EQ(empty_capture.sources.GetTotalPrimaryCount(), 0U);
+  EXPECT_EQ(empty_capture.sources.GetTimeWindow(),
+            (ggems::core::GGEMSTimeWindow{0U, k_second_ps}));
+  EXPECT_EQ(empty_capture.sources.GetRadionuclideDefinitions().at(0),
+            radionuclide);
 }
 
 // =============================================================================

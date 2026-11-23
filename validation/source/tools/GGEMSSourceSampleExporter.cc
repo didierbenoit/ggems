@@ -778,8 +778,7 @@ auto CollectSourceRecords(GGEMSTransportObserver const &observer,
     throw std::runtime_error("Source global primary range overflows uint64.");
   }
 
-  if (options.sequence_path.empty() &&
-      (run_id != 0ULL || global_begin != 0ULL)) {
+  if (options.sequence_path.empty() && (run_id != 0U || global_begin != 0ULL)) {
     throw std::runtime_error("Unexpected fresh single-Run provenance.");
   }
 
@@ -1193,7 +1192,7 @@ auto main(int argc, char const *const *argv) -> int {
     std::ofstream metadata;
     metadata.exceptions(std::ios::badbit | std::ios::failbit);
 
-    std::optional<std::uint64_t> previous_run_id;
+    std::optional<std::uint32_t> previous_run_id;
     std::optional<std::uint64_t> previous_global_last;
 
     for (std::uint32_t index = 0U; index < options.sequence_runs; ++index) {
@@ -1226,8 +1225,8 @@ auto main(int argc, char const *const *argv) -> int {
       auto const global_begin = records.front()->global_primary_id;
 
       if (previous_run_id &&
-          (*previous_run_id == std::numeric_limits<std::uint64_t>::max() ||
-           run_id != *previous_run_id + 1ULL)) {
+          (*previous_run_id == std::numeric_limits<std::uint32_t>::max() ||
+           run_id != *previous_run_id + 1U)) {
         throw std::runtime_error("Successful Run identities did not continue.");
       }
 

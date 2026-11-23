@@ -792,7 +792,7 @@ TEST(GGEMSGeometryScene, VoxelSlicesKeepPhysicalIdsMetadataAndAnalyticSharing) {
   for (std::uint32_t id = 0U; id < scene.occurrences.size(); ++id) {
     EXPECT_EQ(scene.occurrences[id].volume_id, id);
     EXPECT_EQ(scene.occurrences[id].parent_volume_id, 0U);
-    EXPECT_EQ(scene.occurrences[id].voxel_slices.has_value(),
+    EXPECT_EQ(static_cast<bool>(scene.occurrences[id].voxel_slices),
               id == 2U || id == 3U);
   }
 
@@ -903,12 +903,12 @@ TEST(GGEMSGeometryScene,
       ASSERT_LT(batch.plane, offsets.size());
       EXPECT_EQ(batch.first_instance, next_offset);
       next_offset += batch.instance_count;
-      ASSERT_LE(next_offset, scene.voxel_cells.size());
+      ASSERT_LE(next_offset, scene.voxel_cells->size());
       ASSERT_GT(batch.instance_count, 0U);
       ASSERT_LT(batch.mapping_index, slices.mappings.size());
       ++batch_counts[batch.plane];
       for (std::uint32_t index = 0U; index < batch.instance_count; ++index) {
-        auto const cell = scene.voxel_cells[batch.first_instance + index];
+        auto const cell = (*scene.voxel_cells)[batch.first_instance + index];
         ASSERT_LT(cell, 9U);
         EXPECT_FALSE(seen[batch.plane][cell]);
         seen[batch.plane][cell] = true;
@@ -926,8 +926,8 @@ TEST(GGEMSGeometryScene,
       }
     }
   }
-  EXPECT_EQ(next_offset, scene.voxel_cells.size());
-  EXPECT_EQ(scene.voxel_cells.size(), 54U);
+  EXPECT_EQ(next_offset, scene.voxel_cells->size());
+  EXPECT_EQ(scene.voxel_cells->size(), 54U);
   auto const &rotated = scene.occurrences[2];
   EXPECT_EQ(rotated.position_m, (std::array{0.02, 0.0, 0.0}));
   EXPECT_DOUBLE_EQ(rotated.orientation[1], -1.0);
@@ -1064,8 +1064,8 @@ TEST(GGEMSGeometryScene, MappingEditsRetainAllThreePlanesAndIndependentModes) {
   EXPECT_EQ(slices.mappings[3].first_label, 3U);
   EXPECT_EQ(slices.mappings[3].end_label, 4U);
   EXPECT_EQ(slices.palette_size, 2U);
-  EXPECT_EQ(scene.voxel_cells.size(), 12U);
-  auto const immutable_cells = scene.voxel_cells;
+  EXPECT_EQ(scene.voxel_cells->size(), 12U);
+  auto const immutable_cells = *scene.voxel_cells;
   GGEMSGeometryAppearanceState state;
   state.Reset(scene);
   auto const visible_count = [&] -> std::uint32_t {
@@ -1096,7 +1096,7 @@ TEST(GGEMSGeometryScene, MappingEditsRetainAllThreePlanesAndIndependentModes) {
   EXPECT_EQ(state.GetVoxelMappingMode(1U, 0U), Mode::None);
   EXPECT_EQ(slices.mappings[3].mode, Mode::None);
   EXPECT_EQ(slices.mappings[2].color, RED_Ruby);
-  EXPECT_EQ(scene.voxel_cells, immutable_cells);
+  EXPECT_EQ(*scene.voxel_cells, immutable_cells);
   EXPECT_TRUE(
     std::ranges::equal(imported.GetMaterialLabels(), physical_labels));
   state.Reset(scene);

@@ -46,7 +46,6 @@ TEST(GGEMSWorkbenchState, DefaultsPresentExplorerWithCanonicalCamera) {
 
   EXPECT_TRUE(workbench.show_output_panel);
   EXPECT_TRUE(workbench.show_status_panel);
-  EXPECT_FALSE(workbench.show_scene_panel);
   EXPECT_TRUE(workbench.show_viewport_panel);
   EXPECT_FALSE(workbench.show_inspector_panel);
   EXPECT_TRUE(workbench.show_camera_panel);
@@ -55,7 +54,6 @@ TEST(GGEMSWorkbenchState, DefaultsPresentExplorerWithCanonicalCamera) {
   EXPECT_FALSE(workbench.selected_volume_id);
   EXPECT_TRUE(workbench.show_axes);
   EXPECT_TRUE(workbench.trace_visibility.IsGlobalVisible());
-  EXPECT_EQ(workbench.selected_scene_item, Workbench::SceneSelection::World);
   EXPECT_FALSE(workbench.viewport.visible);
   EXPECT_EQ(workbench.viewport.width, 0U);
   EXPECT_EQ(workbench.viewport.height, 0U);

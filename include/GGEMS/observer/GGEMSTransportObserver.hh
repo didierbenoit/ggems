@@ -260,6 +260,14 @@ public:
     -> std::vector<GGEMSObserverRecord> const &;
 
   /*!
+   * \brief Identifies this Observer's current record contents.
+   * \return Revision advanced when retained records change or are replaced.
+   */
+  [[nodiscard]] auto GetResultRevision() const noexcept -> std::uint64_t {
+    return result_revision_;
+  }
+
+  /*!
    * \brief Formats retained diagnostics by primary, track, time, and event
    * kind.
    *
@@ -285,24 +293,33 @@ private:
 
   /*! \brief Device capture-buffer capacity in records. */
   std::uint32_t record_capacity_{65'536U};
+
   /*! \brief Maximum retained records in the host result. */
   std::uint32_t max_stored_record_count_{262'144U};
 
   /*! \brief Exclusive source-local primary ID bound for first-N capture. */
   std::uint32_t capture_first_primary_count_per_source_{0U};
+
   /*! \brief Whether the explicit source/primary selector is active. */
   bool capture_specific_primary_enabled_{false};
+
   /*! \brief Source slot for the explicit capture selector. */
   std::uint32_t capture_source_index_{particles::k_invalid_id_u32};
+
   /*! \brief Source-local primary ID for the explicit selector. */
   std::uint64_t capture_source_local_primary_id_{particles::k_invalid_id_u64};
 
   /*! \brief Checked wide totals used while assembling a run result. */
   GGEMSObserverRunResultCounters run_result_logical_counters_{};
+
   /*! \brief Public uint32 counts, with saturation of wide diagnostic totals. */
   GGEMSObserverCounters counters_{};
+
   /*! \brief Owned retained records in host accumulation order. */
   std::vector<GGEMSObserverRecord> records_;
+
+  /*! \brief Distinguishes publications and subsequent manual record edits. */
+  std::uint64_t result_revision_{};
 };
 
 } // namespace ggems::core::observer

@@ -52,6 +52,7 @@
 #include <gtest/gtest.h>
 
 #include "GGEMSOpenCLDeviceInventory.hh"
+#include "GGEMSVoxelizedTestFixture.hh"
 
 #include "GGEMS/GGEMSException.hh"
 #include "GGEMS/GGEMSRun.hh"
@@ -75,6 +76,8 @@
 #include "GGEMS/opencl/GGEMSOpenCLProgram.hh"
 #include "GGEMS/particles/GGEMSParticleTypes.hh"
 #include "GGEMS/random/GGEMSRandom.hh"
+#include "GGEMS/render/GGEMSGeometryScene.hh"
+#include "GGEMS/render/GGEMSParticleTrace.hh"
 #include "GGEMS/sources/GGEMSSource.hh"
 #include "GGEMS/sources/GGEMSSourceRecord.hh"
 #include "GGEMS/units/GGEMSAngularUnits.hh"
@@ -954,6 +957,115 @@ TEST_F(GGEMSNavigationDeviceTest,
   }
 }
 
+// Published poses, Sources and traces remain usable after the authoring
+// objects are destroyed. A birth outside the World consumes an execution ID.
+TEST_F(GGEMSNavigationDeviceTest, CapturesOnlySuccessfulPublishedGeometry) {
+  constexpr std::int64_t mm = (1_mm).value;
+  std::vector<GGEMSRun::CompletedRun> captures;
+  std::vector<render::GGEMSGeometryScene> scenes;
+  {
+    auto world = std::make_shared<geometry::GGEMSWorld>(World());
+    auto leaf = SlabMesh(std::array{-4.0}, 2.0, 0.0);
+    test::GGEMSVoxelizedTestFixture const grid;
+    auto voxels = grid.Import();
+    voxels.SetPosition({.y = -30 * mm});
+    world->AttachLiveVolume(leaf).AddVolume(voxels);
+    auto source = std::make_shared<sources::GGEMSSource>();
+    source->SetAnalytic()
+      .SetPrimaryCount(1U)
+      .SetEmittedParticleType(particles::GGEMSParticleType::Aionino)
+      .SetPositionPicoMeter(-60 * mm, (20_mm).value, 0)
+      .SetDirection(1, 0, 0);
+    auto observer = std::make_shared<observer::GGEMSTransportObserver>();
+    observer->Enable().SetRecordCapacity(2U).CaptureFirstPrimaries(1U);
+    GGEMSRun run;
+    auto random = std::make_shared<random::GGEMSRandom>();
+    random->SetSeed(41U);
+    run.SetRandom(random);
+    run.AddSource(source);
+    run.SetWorld(world);
+    run.SetObserver(observer);
+    auto &opencl = ocl::GGEMSOpenCL::GetInstance();
+    auto const workers = opencl.GetWorkerCount();
+    opencl.SetWorkerCount(1U);
+    EXPECT_NO_THROW(run.Initialize());
+    opencl.SetWorkerCount(workers);
+    auto const capture = [&] {
+      auto const &completed = captures.emplace_back(run.CaptureLastRun());
+      ASSERT_TRUE(completed.geometry);
+      auto scene = render::BuildGeometryScene(
+        *world, *completed.geometry, scenes.empty() ? nullptr : &scenes.back());
+      ASSERT_EQ(scene.mesh_assets.size(), 1U);
+      EXPECT_EQ(scene.mesh_assets.front().get(), &leaf.GetData());
+      scenes.push_back(std::move(scene));
+    };
+    leaf.SetComponentTranslation("leaf_0", {.x = (5_mm).value});
+    leaf.SetPosition({.y = (1_mm).value});
+    run.Run(); // Still executes the initial upload.
+    run.UpdateGeometry();
+    // The origin passes preflight, but the sampled rectangle extends outside.
+    source->SetRectangleEmissionPicoMeter((20_m).value, (20_m).value);
+    EXPECT_THROW(run.Run(), GGEMSRecoverable);
+    // The first Run remains available despite the upload and failed execution.
+    capture();
+
+    source->SetPointEmission().SetPositionPicoMeter(-30 * mm, (20_mm).value, 0);
+    run.Run();
+    leaf.SetComponentTranslation("leaf_0", {.x = (300_mm).value});
+    EXPECT_THROW(run.UpdateGeometry(), GGEMSRecoverable);
+    capture();
+    observer->Clear();
+    EXPECT_THROW(static_cast<void>(run.CaptureLastRun()), GGEMSRecoverable);
+
+    leaf.SetComponentTranslation("leaf_0", {});
+    leaf.SetPosition({});
+    run.UpdateGeometry();
+    source->SetPositionPicoMeter(-20 * mm, (20_mm).value, 0);
+    observer->Disable();
+    run.Run();
+    capture();
+  }
+
+  ASSERT_EQ(scenes.size(), 3U);
+  ASSERT_TRUE(scenes.front().voxel_cells);
+  EXPECT_FALSE(scenes.front().voxel_cells->empty());
+  std::array const ids{0U, 2U, 3U};
+  std::array const positions{-60 * mm, -30 * mm, -20 * mm};
+  for (std::size_t i = 0; i < scenes.size(); ++i) {
+    SCOPED_TRACE(i);
+    auto const &completed = captures[i];
+    EXPECT_EQ(completed.run_id, ids[i]);
+    EXPECT_FALSE(completed.scheduled);
+    ASSERT_EQ(completed.sources.GetRecords().size(), 1U);
+    EXPECT_EQ(completed.sources.GetRecords().front().position_x_pm,
+              positions[i]);
+    auto const traces =
+      render::BuildParticleTraceSegments(completed.observer_records);
+    if (i < 2U) {
+      ASSERT_EQ(traces.size(), 1U);
+      EXPECT_EQ(traces.front().run_id, ids[i]);
+      EXPECT_FLOAT_EQ(traces.front().begin.x_m, i == 0U ? -0.060F : -0.030F);
+    } else {
+      EXPECT_TRUE(traces.empty());
+    }
+    auto const &scene = scenes[i];
+    EXPECT_EQ(scene.voxel_cells, scenes.front().voxel_cells);
+    ASSERT_EQ(scene.mesh_assets.front()->components.size(), 1U);
+    EXPECT_EQ(scene.mesh_assets.front()->components.front().name, "leaf_0");
+    auto const &volume = scene.occurrences.at(1U);
+    EXPECT_EQ(volume.volume_id, 1U);
+    EXPECT_EQ(volume.parent_volume_id, 0U);
+    ASSERT_TRUE(volume.indexed_mesh);
+    ASSERT_EQ(volume.indexed_mesh->ranges.size(), 1U);
+    auto const &object = volume.indexed_mesh->ranges.front();
+    EXPECT_EQ(object.object_index, 0U);
+    EXPECT_DOUBLE_EQ(object.translation_m[0], i == 1U ? 0.005 : 0.0);
+    EXPECT_DOUBLE_EQ(object.minimum_m[0], i == 1U ? 0.001 : -0.004);
+    EXPECT_DOUBLE_EQ(volume.maximum_m[0], i == 1U ? 0.003 : -0.002);
+    EXPECT_DOUBLE_EQ(volume.position_m[1], i == 1U ? 0.001 : 0.0);
+  }
+}
+
 // The terminal observer can distinguish an uninterrupted flight from three
 // accepted moves. At these Y coordinates one FP32 spacing is 4096 pm.
 // A 30 mm flight adds 3576 pm, while each 10 mm segment adds only 1192 pm.
@@ -1005,7 +1117,7 @@ TEST_F(GGEMSNavigationDeviceTest, ExplicitRefreshPublishesBetweenRuns) {
     run.SetTimePicoSecond(0U, 6U, 1U);
     ASSERT_EQ(run.GetWorld(), world.get());
     ASSERT_NO_THROW(run.Initialize());
-    auto const observe = [&](std::uint64_t run_id, bool moved) {
+    auto const observe = [&](std::uint32_t run_id, bool moved) {
       ASSERT_NO_THROW(run.Run());
       EXPECT_EQ(run.GetCurrentTimePicoSecond(), run_id + 1U);
       auto const records = observer->GetRecords();

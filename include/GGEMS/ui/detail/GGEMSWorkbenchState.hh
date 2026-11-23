@@ -29,6 +29,7 @@
 
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <optional>
 
@@ -41,27 +42,6 @@ namespace ggems::ui::detail {
 
 /*! \brief Owns camera, panel visibility, and scene selection state. */
 struct GGEMSWorkbenchState {
-  /*! \brief Identifies the selected scene hierarchy category. */
-  enum class SceneSelection : std::uint8_t {
-    /*! \brief No scene category is selected. */
-    None,
-
-    /*! \brief World entry in the scene hierarchy. */
-    World,
-
-    /*! \brief Submitted source snapshot entries. */
-    Sources,
-
-    /*! \brief Geometry collection entry. */
-    Volumes,
-
-    /*! \brief Material collection entry. */
-    Materials,
-
-    /*! \brief Diagnostic particle trace controls. */
-    Tracks,
-  };
-
   /*! \brief Requests a scene target size for the next frame. */
   struct ViewportRequest {
     /*! \brief Whether the scene viewport is displayed this frame. */
@@ -88,13 +68,10 @@ struct GGEMSWorkbenchState {
   /*! \brief Whether to show renderer and compute status. */
   bool show_status_panel{true};
 
-  /*! \brief Whether to show the scene hierarchy. */
-  bool show_scene_panel{false};
-
   /*! \brief Whether to show the scene image and camera controls. */
   bool show_viewport_panel{true};
 
-  /*! \brief Whether to show the selected category inspector. */
+  /*! \brief Whether to show the selected geometry inspector. */
   bool show_inspector_panel{false};
 
   /*! \brief Whether to show live camera and input diagnostics. */
@@ -106,7 +83,7 @@ struct GGEMSWorkbenchState {
   /*! \brief Whether to show the physical volume tree and metadata. */
   bool show_volumes_panel{true};
 
-  /*! \brief Selected physical VolumeID, cleared when the snapshot changes. */
+  /*! \brief Selected physical VolumeID shared across captured Runs. */
   std::optional<std::uint32_t> selected_volume_id;
 
   /*! \brief Selected drawable OBJ range within the selected occurrence. */
@@ -120,23 +97,26 @@ struct GGEMSWorkbenchState {
    */
   render::GGEMSGeometryAppearanceState geometry_appearance;
 
-  /*! \brief Separates volume widget IDs when the geometry snapshot changes. */
-  std::uint32_t geometry_presentation_revision{0U};
-
   /*! \brief Whether to draw the reference axes. */
   bool show_axes{true};
 
   /*! \brief Global and per-source diagnostic trace visibility. */
   render::GGEMSParticleTraceVisibility trace_visibility{};
 
-  /*! \brief Scene category selected for inspection. */
-  SceneSelection selected_scene_item{SceneSelection::World};
-
   /*! \brief Latest requested logical scene extent. */
   ViewportRequest viewport{};
 
   /*! \brief Revision separating widget IDs across source snapshots. */
   std::uint32_t source_presentation_revision{0U};
+
+  /*! \brief Number of completed Runs retained by this viewer. */
+  std::size_t run_count{};
+
+  /*! \brief Zero-based position of the selected capture. */
+  std::size_t run_index{};
+
+  /*! \brief Successful execution identifier displayed by the current frame. */
+  std::uint32_t run_id{};
 };
 
 } // namespace ggems::ui::detail

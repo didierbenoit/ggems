@@ -37,13 +37,13 @@
 #include <vector>
 #include <memory>
 
+#include "GGEMS/geometry/GGEMSWorld.hh"
 #include "GGEMS/render/GGEMSColorNames.hh"
 #include "GGEMS/render/GGEMSColorTypes.hh"
 #include "GGEMS/render/GGEMSGeometryAppearance.hh"
 #include "GGEMS/units/GGEMSDensityUnits.hh"
 
 namespace ggems::geometry {
-class GGEMSWorld;
 struct GGEMSMeshData;
 } // namespace ggems::geometry
 
@@ -297,7 +297,7 @@ struct GGEMSGeometryOccurrence {
    * \brief Present only for a voxelized occurrence, which has a Material
    * palette instead of one homogeneous Material or density.
    */
-  std::optional<GGEMSGeometryVoxelSlices> voxel_slices{std::nullopt};
+  std::shared_ptr<GGEMSGeometryVoxelSlices const> voxel_slices{};
 
   /*! \brief Per-occurrence indexed mesh ranges, present for OBJ and STL. */
   std::optional<GGEMSGeometryIndexedMesh> indexed_mesh{};
@@ -382,8 +382,8 @@ struct GGEMSGeometryScene {
   /*! \brief World followed by every physical occurrence in identity order. */
   std::vector<GGEMSGeometryOccurrence> occurrences;
 
-  /*! \brief All mapped central-plane indices, including None; no 3D field. */
-  std::vector<std::uint32_t> voxel_cells{};
+  /*! \brief Immutable central-plane indices shared across geometry updates. */
+  std::shared_ptr<std::vector<std::uint32_t> const> voxel_cells{};
 
   /*! \brief World half extents in meters for camera framing and clipping. */
   std::array<double, 3> world_half_extent_m;
@@ -421,6 +421,20 @@ struct GGEMSGeometryScene {
  * 32-bit draw domain.
  */
 [[nodiscard]] auto BuildGeometryScene(geometry::GGEMSWorld const &world)
+  -> GGEMSGeometryScene;
+
+/*!
+ * \brief Builds an owned scene with the placements used by a completed Run.
+ * \param[in] world World supplying frozen topology, assets and materials.
+ * \param[in] placements Successfully prepared poses in physical ID order.
+ * \param[in] previous Optional captured scene of this same frozen World.
+ *   Its imported assets and immutable central voxel slices can be reused.
+ * \return Scene with independent transforms, object translations and bounds.
+ */
+[[nodiscard]] auto
+BuildGeometryScene(geometry::GGEMSWorld const &world,
+                   geometry::GGEMSWorld::PublishedGeometry const &placements,
+                   GGEMSGeometryScene const *previous = nullptr)
   -> GGEMSGeometryScene;
 
 } // namespace ggems::render

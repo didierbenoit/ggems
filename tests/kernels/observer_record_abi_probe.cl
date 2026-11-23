@@ -74,6 +74,7 @@ observer_record_abi_probe(__global ulong *layout,
   GGEMS_WRITE_RECORD_OFFSET(20, deposited_energy_micro_eV);
   GGEMS_WRITE_RECORD_OFFSET(21, source_index);
   GGEMS_WRITE_RECORD_OFFSET(31, position_valid);
+  layout[32] = (ulong)sizeof(private_record.run_id);
 
 #undef GGEMS_WRITE_RECORD_OFFSET
 
@@ -136,7 +137,7 @@ __kernel void observer_particle_export_probe(
   }
   for (uint index = 0U; index < count; ++index) {
     GGEMS_ObserverRecordParticle(counters, records, count,
-                                 GGEMS_OBSERVER_RECORD_KIND_STEP, 9UL, 11UL,
+                                 GGEMS_OBSERVER_RECORD_KIND_STEP, 9U, 11UL,
                                  (ulong)index, 0U, particles[index], 0UL);
   }
 }

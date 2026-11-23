@@ -27,6 +27,7 @@
  * \author Didier BENOIT <didier.benoit@inserm.fr>
  */
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -59,6 +60,7 @@
 #include "GGEMS/ui/detail/GGEMSWorkbenchState.hh"
 #include "GGEMS/units/GGEMSAngularUnits.hh"
 #include "GGEMS/units/GGEMSLengthUnits.hh"
+#include "GGEMS/units/GGEMSUnitFormatting.hh"
 
 namespace {
 
@@ -186,7 +188,6 @@ protected:
     workbench_.selected_mesh_component.reset();
     workbench_.selected_geometry_group.reset();
     workbench_.geometry_appearance.Reset(scene_);
-    ++workbench_.geometry_presentation_revision;
     workbench_.camera.FrameWorld(scene_.world_half_extent_m);
     Settle();
   }
@@ -218,12 +219,10 @@ protected:
     return nullptr;
   }
 
-  [[nodiscard]] auto Table() const -> ImGuiTable * {
+  [[nodiscard]] static auto Table() -> ImGuiTable * {
     auto const *tree = Child("##volume_tree");
-    auto const revision =
-      static_cast<int>(workbench_.geometry_presentation_revision);
-    auto const seed = ImHashData(&revision, sizeof(revision), tree->IDStack[0]);
-    return ImGui::TableFindByID(ImHashStr("##volume_rows", 0U, seed));
+    return ImGui::TableFindByID(
+      ImHashStr("##volume_rows", 0U, tree->IDStack[0]));
   }
 
   [[nodiscard]] auto Row(int row, int depth, bool arrow = false) const
@@ -788,24 +787,114 @@ TEST_F(GGEMSImGuiVolumes, VoxelMappingsRemainIndependentUnderGlobalControls) {
   EXPECT_FLOAT_EQ(Child("##volume_tree")->ContentSize.y, collapsed);
 }
 
-TEST_F(GGEMSImGuiVolumes, ReplacementResetsModesSelectionAndExpansionScope) {
-  Load(MakeNamedScene());
-  ChangeMode(1, Mode::None);
-  Click(Row(4, 2));
-  ASSERT_EQ(workbench_.selected_geometry_group, 3U);
-  EXPECT_FALSE(workbench_.selected_volume_id);
-  auto const old_revision = workbench_.geometry_presentation_revision;
-  Load(MakeNamedScene());
-  EXPECT_NE(workbench_.geometry_presentation_revision, old_revision);
-  EXPECT_FALSE(workbench_.selected_volume_id);
-  EXPECT_FALSE(workbench_.selected_geometry_group);
-  for (auto const &appearance : Occurrences()) {
-    EXPECT_FALSE(appearance.mode_override);
+// The selector uses capture position; both labels describe the displayed Run.
+TEST_F(GGEMSImGuiVolumes,
+       ViewportSliderRequestsRunPositionAndKeepsViewerControls) {
+  workbench_.show_volumes_panel = false;
+  Settle();
+  auto const single_height = workbench_.viewport.height;
+  for (std::size_t count : {0U, 1U}) {
+    workbench_.run_count = count;
+    workbench_.run_id = 4U;
+    Frame(true);
+    EXPECT_EQ(text_.find("Run ID:"), std::string::npos);
+    EXPECT_EQ(text_.find("Run 1 /"), std::string::npos);
+    EXPECT_EQ(workbench_.viewport.height, single_height);
   }
-  EXPECT_FALSE(workbench_.geometry_appearance.GetGroupMode(0U));
-  EXPECT_LT(Child("##volume_tree")->ContentSize.y,
-            8.0F * (ImGui::GetFrameHeight() +
-                    (2.0F * ImGui::GetStyle().CellPadding.y)));
+
+  workbench_.run_count = 2U;
+  workbench_.run_index = 1U;
+  workbench_.run_id = 8U;
+  Frame(true);
+  EXPECT_NE(text_.find("Run 2 / 2"), std::string::npos) << text_;
+  EXPECT_NE(text_.find("Run ID: 8"), std::string::npos) << text_;
+  EXPECT_LT(workbench_.viewport.height, single_height);
+
+  constexpr std::size_t k_capture_count = 30U;
+  constexpr std::uint32_t k_last_run_id = 43U;
+  workbench_.run_count = k_capture_count;
+  workbench_.run_index = k_capture_count - 1U;
+  workbench_.run_id = k_last_run_id;
+  workbench_.selected_volume_id = 1U;
+  workbench_.geometry_appearance.SetOccurrenceMode(scene_, 1U, Mode::Wireframe);
+  workbench_.trace_visibility.ReconcileSourceCount(1U);
+  workbench_.trace_visibility.SetSourceVisible(0U, false);
+  workbench_.camera.Orbit(30.0F, 10.0F);
+  auto const before = workbench_.camera.BuildWorldToClipMatrix();
+  Settle();
+  Frame(true);
+  EXPECT_NE(text_.find("Run 30 / 30"), std::string::npos) << text_;
+  EXPECT_NE(text_.find("Run ID: 43"), std::string::npos) << text_;
+  auto const *panel = ImGui::FindWindowByName(detail::k_viewport_window_name);
+  ASSERT_NE(panel, nullptr);
+  // The image starts immediately below the slider. Click the track's left edge.
+  auto const slider_left = panel->WorkRect.Min.x + 1.0F;
+  auto const slider_center_y =
+    panel->WorkRect.Max.y - static_cast<float>(workbench_.viewport.height) -
+    ImGui::GetStyle().ItemSpacing.y - (0.5F * ImGui::GetFrameHeight());
+  Click({slider_left, slider_center_y});
+  EXPECT_EQ(workbench_.run_index, 0U);
+  EXPECT_EQ(workbench_.selected_volume_id, 1U);
+  EXPECT_EQ(workbench_.geometry_appearance.GetOccurrenceMode(scene_, 1U),
+            Mode::Wireframe);
+  EXPECT_FALSE(workbench_.trace_visibility.IsSourceVisible(0U));
+  auto const after = workbench_.camera.BuildWorldToClipMatrix();
+  EXPECT_EQ(after.row_0, before.row_0);
+  EXPECT_EQ(after.row_1, before.row_1);
+  EXPECT_EQ(after.row_2, before.row_2);
+  EXPECT_EQ(after.row_3, before.row_3);
+}
+
+TEST_F(GGEMSImGuiVolumes, InspectorReadsSelectedMlcBoundsFromDisplayedRun) {
+  auto const *path = ::testing::internal::posix::GetEnv("GGEMS_TEST_MLC_OBJ");
+  if (path == nullptr) {
+    GTEST_SKIP() << "Set GGEMS_TEST_MLC_OBJ to the corrected MyMlc.obj.";
+  }
+  GGEMSMesh mesh{"MLC", std::filesystem::path{path}, "mm"};
+  mesh.SetMaterial(BuildBuiltInMaterial("Tungsten"));
+  auto world = MakeWorld();
+  world.AttachLiveVolume(mesh);
+  auto initial = render::BuildGeometryScene(world);
+  auto const &components = mesh.GetData().components;
+  auto const leaf =
+    std::ranges::find(components, "A30", &GGEMSMeshComponent::name);
+  ASSERT_NE(leaf, components.end());
+  ASSERT_TRUE(leaf->bounds_pm);
+  mesh.SetComponentTranslation("A30", {.x = (5_mm).value});
+  Load(render::BuildGeometryScene(world));
+  auto const &ranges = scene_.occurrences[1].indexed_mesh->ranges;
+  auto const object = static_cast<std::uint32_t>(leaf - components.begin());
+  auto const range =
+    std::ranges::find(ranges, std::optional{object},
+                      &render::GGEMSGeometryMeshRange::object_index);
+  ASSERT_NE(range, ranges.end());
+  workbench_.selected_mesh_component =
+    static_cast<std::uint32_t>(range - ranges.begin());
+  workbench_.selected_volume_id = 1U;
+  workbench_.show_inspector_panel = true;
+  workbench_.show_volumes_panel = false;
+  workbench_.show_viewport_panel = false;
+  Settle();
+  auto const check = [&](std::int64_t offset) {
+    Frame(true);
+    EXPECT_NE(text_.find("OBJ object: A30"), std::string::npos);
+    auto const coordinate = [&](char const *label, std::int64_t value) {
+      auto const header = text_.find(label);
+      ASSERT_NE(header, std::string::npos) << label;
+      auto const x = text_.find("X: ", header);
+      ASSERT_NE(x, std::string::npos) << label;
+      auto const expected = "X: " + HumanReadable(PositionCoordinate{value}, 3);
+      EXPECT_EQ(text_.substr(x, expected.size()), expected) << label;
+    };
+    coordinate("Mesh-local translation", offset);
+    coordinate("World bounds minimum",
+               offset + static_cast<std::int64_t>(leaf->bounds_pm->minimum[0]));
+    coordinate("World bounds maximum",
+               offset + static_cast<std::int64_t>(leaf->bounds_pm->maximum[0]));
+  };
+  check((5_mm).value);
+  scene_ = std::move(initial);
+  check(0);
 }
 
 TEST_F(GGEMSImGuiVolumes, DuplicateObjRowsSelectFrameAndHideIndependently) {

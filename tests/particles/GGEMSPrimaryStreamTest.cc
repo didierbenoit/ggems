@@ -39,15 +39,15 @@
 TEST(GGEMSPrimaryStream, ReservesContiguousDisjointVariableCountRanges) {
   ggems::core::particles::GGEMSPrimaryStream stream{};
 
-  auto first = stream.PrepareRun(0ULL, 3ULL);
-  auto second = stream.PrepareRun(1ULL, 7ULL);
-  auto third = stream.PrepareRun(2ULL, 1ULL);
-  auto fourth = stream.PrepareRun(3ULL, 5ULL);
+  auto first = stream.PrepareRun(0U, 3ULL);
+  auto second = stream.PrepareRun(1U, 7ULL);
+  auto third = stream.PrepareRun(2U, 1ULL);
+  auto fourth = stream.PrepareRun(3U, 5ULL);
 
-  EXPECT_EQ(first.run_id, 0ULL);
-  EXPECT_EQ(second.run_id, 1ULL);
-  EXPECT_EQ(third.run_id, 2ULL);
-  EXPECT_EQ(fourth.run_id, 3ULL);
+  EXPECT_EQ(first.run_id, 0U);
+  EXPECT_EQ(second.run_id, 1U);
+  EXPECT_EQ(third.run_id, 2U);
+  EXPECT_EQ(fourth.run_id, 3U);
 
   EXPECT_EQ(first.source_primary_count, 3ULL);
   EXPECT_EQ(second.source_primary_count, 7ULL);
@@ -75,13 +75,13 @@ TEST(GGEMSPrimaryStream, ReservesContiguousDisjointVariableCountRanges) {
 TEST(GGEMSPrimaryStream, KeepsRunLabelsIndependentFromReservedRanges) {
   ggems::core::particles::GGEMSPrimaryStream stream{};
 
-  auto first = stream.PrepareRun(42ULL, 3ULL);
-  auto second = stream.PrepareRun(42ULL, 5ULL);
-  auto third = stream.PrepareRun(7ULL, 2ULL);
+  auto first = stream.PrepareRun(42U, 3ULL);
+  auto second = stream.PrepareRun(42U, 5ULL);
+  auto third = stream.PrepareRun(7U, 2ULL);
 
-  EXPECT_EQ(first.run_id, 42ULL);
-  EXPECT_EQ(second.run_id, 42ULL);
-  EXPECT_EQ(third.run_id, 7ULL);
+  EXPECT_EQ(first.run_id, 42U);
+  EXPECT_EQ(second.run_id, 42U);
+  EXPECT_EQ(third.run_id, 7U);
 
   EXPECT_EQ(first.source_primary_count, 3ULL);
   EXPECT_EQ(second.source_primary_count, 5ULL);
@@ -105,14 +105,14 @@ TEST(GGEMSPrimaryStream, KeepsRunLabelsIndependentFromReservedRanges) {
 TEST(GGEMSPrimaryStream, EmptyReservationDoesNotConsumeIdentifiers) {
   ggems::core::particles::GGEMSPrimaryStream stream{};
 
-  auto const empty = stream.PrepareRun(41ULL, 0ULL);
-  EXPECT_EQ(empty.run_id, 41ULL);
+  auto const empty = stream.PrepareRun(41U, 0ULL);
+  EXPECT_EQ(empty.run_id, 41U);
   EXPECT_EQ(empty.source_primary_count, 0ULL);
   EXPECT_EQ(empty.global_history_offset, 0ULL);
 
-  auto reservation = stream.PrepareRun(42ULL, 4ULL);
+  auto reservation = stream.PrepareRun(42U, 4ULL);
 
-  EXPECT_EQ(reservation.run_id, 42ULL);
+  EXPECT_EQ(reservation.run_id, 42U);
   EXPECT_EQ(reservation.source_primary_count, 4ULL);
   EXPECT_EQ(reservation.global_history_offset, 0ULL);
 }

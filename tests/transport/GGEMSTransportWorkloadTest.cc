@@ -197,7 +197,7 @@ auto ExpectMinimalCounters(TransportRunReport const &report,
 // =============================================================================
 
 auto ExpectHistory(TransportRunReport const &report, SourceRecord const &source,
-                   std::uint64_t run_id, std::uint64_t global_primary_id,
+                   std::uint32_t run_id, std::uint64_t global_primary_id,
                    std::uint32_t source_index,
                    std::uint64_t source_local_primary_id) -> void {
   auto records = FindHistoryRecords(report, global_primary_id);
@@ -354,7 +354,7 @@ TEST_F(GGEMSTransportWorkloadTest,
                              12U};
 
   auto config = MakeConfig(source_records, k_counts, 6U, 100ULL);
-  config.run_id = 9ULL;
+  config.run_id = 0x8000'0009U;
   config.observer_config.enabled = 1U;
   config.observer_config.capture_first_primary_count_per_source = 1U;
 
@@ -655,7 +655,7 @@ TEST_F(GGEMSTransportWorkloadTest,
     EXPECT_EQ(GetContext().GetAllocationCountVRAM(),
               allocation_count_after_construction);
 
-    config.run_id = 1ULL;
+    config.run_id = 1U;
     config.projection_history_offset = 202ULL;
 
     auto second_report = workload.Run(config);

@@ -86,7 +86,7 @@ constexpr ggems::core::GGEMSTimeWindow k_time_window{
   .stop_ps = 1'000'000'000'000ULL,
 };
 constexpr std::uint64_t k_projection_history_offset{10'000ULL};
-constexpr std::uint64_t k_run_id{27ULL};
+constexpr std::uint32_t k_run_id{27U};
 constexpr std::uint32_t k_single_worker_count{1U};
 constexpr std::uint32_t k_worker_count{64U};
 constexpr std::uint32_t k_chunk_primary_count{3U};

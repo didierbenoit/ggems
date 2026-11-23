@@ -22,7 +22,6 @@
 /*!
  * \file
  * \brief Displays the scene texture and collects camera gestures.
- *
  * \author Julien BERT <julien.bert@univ-brest.fr>
  * \author Didier BENOIT <didier.benoit@inserm.fr>
  */
@@ -81,23 +80,22 @@ public:
 
   /*!
    * \brief Builds the viewport and collects its routed input.
-   *
    * \param[in,out] show_window Panel visibility, updated when the window
-   *   closes.
+   * closes.
    * \param[in] scene_texture_id Borrowed ImGui texture ID, or zero while
-   *   unavailable.
+   * unavailable.
    * \param[in] texture_width Logical width represented by the current texture.
    * \param[in] texture_height Logical height represented by the current
-   *   texture.
+   * texture.
    * \param[in] toolbar_icons Borrowed images in toolbar action order.
-   * \param[in] workbench Current state defining selected toolbar buttons.
+   * \param[in,out] workbench Camera display state and selected capture.
    * \return Visible extent and camera deltas; gestures stop while the texture
-   *   is stale.
+   * is stale.
    */
   auto Build(bool &show_window, ImTextureID scene_texture_id,
              std::uint32_t texture_width, std::uint32_t texture_height,
              GGEMSViewportToolbarIcons const &toolbar_icons,
-             GGEMSWorkbenchState const &workbench) -> Result;
+             GGEMSWorkbenchState &workbench) -> Result;
 
   /*! \brief Releases the current mouse gesture. */
   auto CancelGesture() noexcept -> void;
@@ -123,9 +121,8 @@ private:
 
   /*!
    * \brief Accumulates pointer motion between the owned button transitions.
-   *
    * \param[in] activated_button Mouse button that activated the scene item,
-   *   or -1 when no mouse gesture was acquired this frame.
+   * or -1 when no mouse gesture was acquired this frame.
    * \param[in,out] result Camera deltas receiving owned pointer motion.
    */
   auto AddMouseGestures(ImGuiMouseButton activated_button, Result &result)

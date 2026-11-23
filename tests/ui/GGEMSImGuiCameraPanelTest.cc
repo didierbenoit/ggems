@@ -91,7 +91,6 @@ protected:
       "Collapsed=0\n\n");
     workbench_.show_output_panel = false;
     workbench_.show_status_panel = false;
-    workbench_.show_scene_panel = false;
     workbench_.show_inspector_panel = false;
     workbench_.show_source_panel = false;
     workbench_.show_volumes_panel = false;

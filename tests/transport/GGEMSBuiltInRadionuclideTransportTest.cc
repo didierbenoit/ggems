@@ -86,7 +86,7 @@ using TransportRunReport = ggems::core::transport::GGEMSTransportRunReport;
 using TransportWorkload = ggems::core::transport::GGEMSTransportWorkload;
 
 constexpr std::uint32_t k_worker_count{64U};
-constexpr std::uint64_t k_run_id{37ULL};
+constexpr std::uint32_t k_run_id{37U};
 constexpr std::uint64_t k_projection_history_offset{12'000ULL};
 constexpr std::uint32_t k_regular_capture_count{128U};
 constexpr ggems::core::GGEMSTimeWindow k_time_window{

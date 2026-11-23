@@ -59,27 +59,36 @@ namespace ggems::core::transport {
  */
 struct GGEMSDummyTransportRunConfig {
   /*! \brief Run identifier copied into captured diagnostic records. */
-  std::uint64_t run_id{0ULL};
+  std::uint32_t run_id{0ULL};
+
   /*! \brief Positive number of primary histories assigned to this dispatch. */
   std::uint32_t total_primary_count{4096U};
+
   /*! \brief History-ID base shared by the device assignments. */
   std::uint64_t projection_history_offset{0ULL};
+
   /*! \brief First assigned primary index in the run population. */
   std::uint64_t device_primary_offset{0ULL};
+
   /*!
    * \brief Ordered source authoring records with exact positive Mono energy.
    */
   std::vector<sources::GGEMSSourceRecord> source_records{};
+
   /*!
    * \brief Source intervals in the run population, parallel to source_records.
    */
   std::vector<sources::GGEMSSourceRunRange> source_ranges{};
+
   /*! \brief Per-dispatch diagnostic primary-selection controls. */
   observer::GGEMSObserverConfigRecord observer_config{};
+
   /*! \brief Synthetic termination threshold in integer micro-eV. */
   std::uint64_t min_energy_micro_eV{10'000'000'000ULL};
+
   /*! \brief Maximum descendant generation admitted by synthetic branching. */
   std::uint32_t max_generation{8U};
+
   /*!
    * \brief Synthetic step-count termination threshold checked after each move.
    *

@@ -591,7 +591,7 @@ GGEMSTransportWorkload::GGEMSTransportWorkload(
   kernel_->SetArgSVMPointer(argument_index++,
                             observer_records_buffer_.GetData());
   kernel_->SetArg(argument_index++, cl_uint{0U});
-  kernel_->SetArg(argument_index++, cl_ulong{0ULL});
+  kernel_->SetArg(argument_index++, cl_uint{0ULL});
   kernel_->SetArg(argument_index++, static_cast<cl_uint>(worker_count_));
   kernel_->SetArgSVMPointer(argument_index++,
                             energy_distribution_records_buffer_.GetData());
@@ -853,7 +853,7 @@ auto GGEMSTransportWorkload::Run(GGEMSTransportRunConfig const &config)
   WriteObserverConfigToSVM(config.observer_config);
 
   kernel_->SetArg(6U, static_cast<cl_ulong>(config.projection_history_offset));
-  kernel_->SetArg(12U, static_cast<cl_ulong>(config.run_id));
+  kernel_->SetArg(12U, static_cast<cl_uint>(config.run_id));
 
   constexpr std::size_t k_local_size{64U};
   auto const padded_global_work_size =

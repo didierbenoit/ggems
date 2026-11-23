@@ -44,12 +44,16 @@ namespace ggems::core::observer {
 struct GGEMSObserverConfigRecord {
   /*! \brief Nonzero enables the configured diagnostic selectors. */
   std::uint32_t enabled{0U};
+
   /*! \brief Exclusive upper source-local ID bound selected for every source. */
   std::uint32_t capture_first_primary_count_per_source{0U};
+
   /*! \brief Nonzero enables the explicit source/primary selector. */
   std::uint32_t capture_specific_primary_enabled{0U};
+
   /*! \brief Source slot selected by the explicit selector. */
   std::uint32_t capture_source_index{particles::k_invalid_id_u32};
+
   /*! \brief Source-local primary ID selected by the explicit selector. */
   std::uint64_t capture_source_local_primary_id{particles::k_invalid_id_u64};
 };
@@ -68,10 +72,13 @@ struct GGEMSObserverCounters {
    * \brief Reserved device slots, or retained records in the host aggregate.
    */
   std::uint32_t record_count{0U};
+
   /*! \brief Dropped diagnostic records due to device or host capacity. */
   std::uint32_t overflow_count{0U};
+
   /*! \brief Selected primary histories, independent of their record count. */
   std::uint32_t captured_primary_count{0U};
+
   /*! \brief Reserved ABI word, initialized to zero. */
   std::uint32_t reserved_0{0U};
 };
@@ -90,52 +97,73 @@ struct GGEMSObserverCounters {
  */
 struct GGEMSObserverRecord {
   /*! \brief Run identifier supplied by the dispatching host. */
-  std::uint64_t run_id{0ULL};
+  std::uint32_t run_id{0ULL};
+
   /*! \brief Global primary-history identifier supplied at capture. */
   std::uint64_t global_primary_id{particles::k_invalid_id_u64};
+
   /*! \brief Primary identifier within its source population. */
   std::uint64_t source_local_primary_id{particles::k_invalid_id_u64};
+
   /*! \brief Particle identity copied from the persistent particle state. */
   std::uint64_t global_particle_id{particles::k_invalid_id_u64};
+
   /*!
    * \brief History-local track ID widened to uint64, or its invalid sentinel.
    */
   std::uint64_t track_id{particles::k_invalid_id_u64};
+
   /*! \brief History-local parent track ID, or the invalid uint64 sentinel. */
   std::uint64_t parent_track_id{particles::k_invalid_id_u64};
+
   /*! \brief Particle time in unsigned integer picoseconds. */
   std::uint64_t time_ps{0ULL};
+
   /*! \brief Global X diagnostic coordinate in signed integer picometers. */
   std::int64_t position_x_pm{0LL};
+
   /*! \brief Global Y diagnostic coordinate in signed integer picometers. */
   std::int64_t position_y_pm{0LL};
+
   /*! \brief Global Z diagnostic coordinate in signed integer picometers. */
   std::int64_t position_z_pm{0LL};
+
   /*! \brief Unsigned GGEMSObserverRecordKind device code. */
   std::uint32_t record_kind{
     ToKernelObserverRecordKind(GGEMSObserverRecordKind::Unknown)};
+
   /*! \brief Unsigned particle-species code copied from the particle. */
   std::uint32_t particle_type{
     particles::ToKernelParticleType(particles::GGEMSParticleType::Unknown)};
+
   /*! \brief Unsigned lifecycle-status code copied from the particle. */
   std::uint32_t status{particles::ToKernelParticleStatus(
     particles::GGEMSParticleStatus::Inactive)};
+
   /*! \brief Descendant generation; primary particles use zero. */
   std::uint32_t generation{0U};
+
   /*! \brief Stored global X direction component, dimensionless FP32. */
   float direction_x{0.0F};
+
   /*! \brief Stored global Y direction component, dimensionless FP32. */
   float direction_y{0.0F};
+
   /*! \brief Stored global Z direction component, dimensionless FP32. */
   float direction_z{1.0F};
+
   /*! \brief Reserved direction component, published as zero. */
   float direction_w{0.0F};
+
   /*! \brief Particle kinetic energy in unsigned integer micro-eV. */
   std::uint64_t energy_micro_eV{0ULL};
+
   /*! \brief Local energy attributed to this diagnostic event in micro-eV. */
   std::uint64_t deposited_energy_micro_eV{0ULL};
+
   /*! \brief Source slot associated with the captured primary history. */
   std::uint32_t source_index{particles::k_invalid_id_u32};
+
   /*! \brief Nonzero when all three exported integer coordinates are valid. */
   std::uint32_t position_valid{1U};
 };

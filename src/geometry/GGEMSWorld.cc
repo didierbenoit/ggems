@@ -2179,6 +2179,41 @@ auto GGEMSWorld::BuildVolumePose(std::size_t index) const noexcept -> Pose {
 
 // -----------------------------------------------------------------------------
 
+auto GGEMSWorld::PublishedPlacement::operator==(
+  PublishedPlacement const &other) const -> bool {
+  auto const equal_axis = [](auto const &left, auto const &right) -> bool {
+    return left.x == right.x && left.y == right.y && left.z == right.z;
+  };
+
+  auto const &left = pose.rotation;
+  auto const &right = other.pose.rotation;
+
+  return pose.position_pm == other.pose.position_pm &&
+         equal_axis(left.axis_x, right.axis_x) &&
+         equal_axis(left.axis_y, right.axis_y) &&
+         equal_axis(left.axis_z, right.axis_z) &&
+         component_translations == other.component_translations;
+}
+
+// -----------------------------------------------------------------------------
+
+auto GGEMSWorld::BuildPublishedGeometry() const -> PublishedGeometry {
+  PublishedGeometry placements;
+  placements.reserve(volumes_.size());
+
+  for (std::size_t index = 0U; index < volumes_.size(); ++index) {
+    auto &placement = placements.emplace_back(BuildVolumePose(index));
+
+    if (auto const *mesh = GetMeshVolume(index)) {
+      auto const offsets = mesh->GetComponentTranslations();
+      placement.component_translations.assign(offsets.begin(), offsets.end());
+    }
+  }
+
+  return placements;
+}
+
+// -----------------------------------------------------------------------------
 auto GGEMSWorld::BuildOccurrencePose(std::size_t index) const
   -> GGEMSBoxPoseRecord {
   auto const [center, rotation] = BuildVolumePose(index);

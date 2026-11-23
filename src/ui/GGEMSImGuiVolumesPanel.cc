@@ -41,6 +41,7 @@
 #include <imgui.h>
 
 #include "GGEMS/ui/detail/GGEMSImGuiVolumesPanel.hh"
+#include "GGEMS/ui/detail/GGEMSImGuiPanels.hh"
 #include "GGEMS/ui/detail/GGEMSWorkbenchState.hh"
 #include "GGEMS/ui/detail/GGEMSImGuiLayout.hh"
 #include "GGEMS/ui/detail/GGEMSImGuiTheme.hh"
@@ -403,23 +404,29 @@ struct VolumeTree {
                            ImGui::GetTreeNodeToLabelSpacing() +
                            ImGui::GetStyle().ItemSpacing.x);
     }
+
     auto const mode = appearance.GetGroupMode(group_index);
     auto const label = std::format("{} ({}){}", group.name,
                                    group.members.size(), mode ? "" : " Mixed");
     auto const position = ImGui::GetCursorScreenPos();
+
     if (ImGui::Selectable(
           "##group_selection", workbench.selected_geometry_group == group_index,
           ImGuiSelectableFlags_None, ImVec2{0.0F, ImGui::GetFrameHeight()})) {
+
       workbench.selected_geometry_group = group_index;
       workbench.selected_volume_id.reset();
       workbench.selected_mesh_component.reset();
     }
+
     ImGui::SetItemTooltip(group.subtree
                             ? "Entire analytic subtree: %zu occurrences."
                             : "Only this authored group: %zu occurrences.",
                           group.members.size());
+
     ImGui::SetCursorScreenPos(
       ImVec2{position.x, position.y + ImGui::GetStyle().FramePadding.y});
+
     ImGui::TextUnformatted(label.c_str());
 
     if (auto const changed = BuildModeButtons(mode)) {
@@ -635,6 +642,43 @@ namespace ggems::ui::detail {
 // =============================================================================
 // =============================================================================
 
+auto BuildSelectedGeometryMetadata(GGEMSWorkbenchState const &workbench,
+                                   render::GGEMSGeometryScene const *scene)
+  -> bool {
+  if (scene != nullptr && workbench.selected_geometry_group) {
+    auto const &group = scene->groups[*workbench.selected_geometry_group];
+
+    ImGui::TextUnformatted(group.name.c_str());
+    ImGui::SeparatorText("Group properties");
+
+    for (auto const &property : group.inspection) {
+      ImGui::Text("%s: %s", property.name.c_str(), property.value.c_str());
+    }
+
+    ImGui::TextWrapped("Production Cuts: not available in this scene snapshot");
+
+    return true;
+  }
+
+  if (scene == nullptr || !workbench.selected_volume_id) {
+    return false;
+  }
+
+  auto const &occurrence = scene->occurrences[*workbench.selected_volume_id];
+
+  if (workbench.selected_mesh_component) {
+    BuildObjectMetadata(*scene, occurrence, *workbench.selected_mesh_component);
+  } else {
+    BuildVolumeMetadata(occurrence);
+  }
+
+  BuildMaterialMetadata(occurrence);
+
+  return true;
+}
+
+// -----------------------------------------------------------------------------
+
 auto BuildVolumesPanel(GGEMSWorkbenchState &workbench,
                        render::GGEMSGeometryScene const *scene) -> void {
   if (ImGui::Begin(k_volumes_window_name, &workbench.show_volumes_panel)) {
@@ -649,9 +693,6 @@ auto BuildVolumesPanel(GGEMSWorkbenchState &workbench,
     if (ImGui::BeginChild("##volume_tree", ImVec2{0.0F, 0.5F * available},
                           ImGuiChildFlags_Borders | ImGuiChildFlags_ResizeY)) {
       if (scene != nullptr && !scene->occurrences.empty()) {
-        ImGui::PushID(
-          static_cast<int>(workbench.geometry_presentation_revision));
-
         auto const controls_width =
           ModeControlsWidth(scene->occurrences.size() == 1U);
 
@@ -670,8 +711,6 @@ auto BuildVolumesPanel(GGEMSWorkbenchState &workbench,
           tree.Build();
           ImGui::EndTable();
         }
-
-        ImGui::PopID();
       } else {
         ImGui::TextDisabled("No World loaded yet");
       }
@@ -683,33 +722,15 @@ auto BuildVolumesPanel(GGEMSWorkbenchState &workbench,
                           ImGuiChildFlags_Borders)) {
       ImGui::PushTextWrapPos(ImGui::GetCursorPosX() +
                              ImGui::GetContentRegionAvail().x);
-      if (scene != nullptr && workbench.selected_geometry_group) {
-        auto const &group = scene->groups[*workbench.selected_geometry_group];
-        ImGui::TextUnformatted(group.name.c_str());
-        ImGui::SeparatorText("Group properties");
 
-        for (auto const &property : group.inspection) {
-          ImGui::Text("%s: %s", property.name.c_str(), property.value.c_str());
-        }
-
-        ImGui::TextWrapped(
-          "Production Cuts: not available in this scene snapshot");
-      } else if (scene != nullptr && workbench.selected_volume_id) {
-        auto const &occurrence =
-          scene->occurrences[*workbench.selected_volume_id];
-        if (workbench.selected_mesh_component) {
-          BuildObjectMetadata(*scene, occurrence,
-                              *workbench.selected_mesh_component);
-        } else {
-          BuildVolumeMetadata(occurrence);
-        }
-        BuildMaterialMetadata(occurrence);
-      } else {
+      if (!BuildSelectedGeometryMetadata(workbench, scene)) {
         ImGui::TextDisabled(
           "Select a group, volume or OBJ object to inspect it.");
+
         ImGui::TextWrapped(
           "Double-click a geometry row to center and frame it.");
       }
+
       ImGui::PopTextWrapPos();
     }
 

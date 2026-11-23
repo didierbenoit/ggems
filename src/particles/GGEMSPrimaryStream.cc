@@ -36,7 +36,7 @@ namespace ggems::core::particles {
 // =============================================================================
 // =============================================================================
 
-auto GGEMSPrimaryStream::PrepareRun(std::uint64_t run_id,
+auto GGEMSPrimaryStream::PrepareRun(std::uint32_t run_id,
                                     std::uint64_t primary_count)
   -> GGEMSPrimaryStreamRunView {
   GGEMSPrimaryStreamRunView const run_view{

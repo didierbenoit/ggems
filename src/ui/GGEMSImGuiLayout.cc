@@ -45,7 +45,6 @@ namespace {
 constexpr std::array<char const *, 8U> k_layout_window_names{
   ggems::ui::detail::k_output_window_name,
   ggems::ui::detail::k_status_window_name,
-  ggems::ui::detail::k_scene_window_name,
   ggems::ui::detail::k_viewport_window_name,
   ggems::ui::detail::k_inspector_window_name,
   ggems::ui::detail::k_camera_window_name,
@@ -143,9 +142,6 @@ auto InitializeLayout(ImVec2 const &dockspace_size,
     return;
   }
 
-  workbench.show_scene_panel =
-    workbench.show_scene_panel || IsUsableWindowSettings(k_scene_window_name);
-
   workbench.show_inspector_panel =
     workbench.show_inspector_panel ||
     IsUsableWindowSettings(k_inspector_window_name);
@@ -153,10 +149,6 @@ auto InitializeLayout(ImVec2 const &dockspace_size,
   auto *side_dock = SavedLeafDock(k_inspector_window_name);
 
   DockMissingPanel(k_camera_window_name, side_dock);
-
-  if (side_dock == nullptr) {
-    side_dock = SavedLeafDock(k_scene_window_name);
-  }
 
   if (side_dock == nullptr) {
     side_dock = SavedLeafDock(k_status_window_name);

@@ -76,7 +76,7 @@ namespace ggems::core::transport {
  */
 struct GGEMSTransportRunConfig {
   /*! \brief Run identifier attached to diagnostic capture records. */
-  std::uint64_t run_id{0ULL};
+  std::uint32_t run_id{0ULL};
 
   /*!
    * \brief Primary count assigned to this device workload, not the full run.

@@ -21,7 +21,7 @@
 
 /*!
  * \file
- * \brief Owns the GUI event loop and submits diagnostic scene data.
+ * \brief Owns the GUI event loop and displays captured Runs.
  *
  * \author Julien BERT <julien.bert@univ-brest.fr>
  * \author Didier BENOIT <didier.benoit@inserm.fr>
@@ -30,12 +30,14 @@
 #pragma once
 
 #include <cstdint>
+#include <deque>
 #include <memory>
 #include <mutex>
 #include <optional>
 #include <string>
 #include <vector>
 
+#include "GGEMS/geometry/GGEMSWorld.hh"
 #include "GGEMS/render/GGEMSParticleTrace.hh"
 #include "GGEMS/render/GGEMSGeometryScene.hh"
 #include "GGEMS/sources/GGEMSSourceRunSnapshot.hh"
@@ -46,10 +48,6 @@ struct GLFWwindow;
 
 namespace ggems::core {
 class GGEMSRun;
-}
-
-namespace ggems::core::observer {
-class GGEMSTransportObserver;
 }
 
 /*! \brief Presents GGEMS diagnostics through Dear ImGui and Vulkan. */
@@ -67,8 +65,8 @@ class GGEMSVulkanPresenter;
 /*!
  * \brief Owns the window, renderer, and diagnostic presentation state.
  *
- * Rendering runs in the GLFW event loop. Submitted geometry, source snapshots
- * and trace segments replace pending display data consumed by that loop.
+ * The viewer owns each captured Run's geometry, source snapshot, and optional
+ * traces. Show() opens the window and displays those captures.
  */
 class GGEMSGuiApplication {
 public:
@@ -99,82 +97,19 @@ public:
   auto operator=(GGEMSGuiApplication &&) -> GGEMSGuiApplication & = delete;
 
   /*!
-   * \brief Creates the window and initializes Vulkan and Dear ImGui.
+   * \brief Retains the last successful Run for browsing in completion order.
    *
-   * Returns immediately when the window already exists; failed setup releases
-   *   owned resources.
-   *
-   * \throws core::GGEMSRecoverable If dimensions or platform initialization
-   *   fail.
+   * Captures may precede window initialization. Each entry owns its published
+   * geometry, committed source snapshot, and optional observer trajectories.
+   * \param[in] run The same initialized Run for every entry in this viewer.
+   * \throws core::GGEMSRecoverable If no completed Run is available, or the
+   * entry is a duplicate or belongs to another Run sequence.
    */
-  void Initialize();
+  void CaptureRun(core::GGEMSRun const &run);
 
-  /*!
-   * \brief Processes events and renders until the window closes.
-   * Each iteration waits out any time remaining in its 1/240-second frame
-   * budget. A frame exception ends the loop and prevents rendering from
-   * resuming.
-   * \throws core::GGEMSInternal If initialization has not completed.
-   * \throws core::GGEMSRecoverable If rendering fails or a previous frame
-   *   failed.
+  /*! \brief Initializes the viewer if needed and runs its blocking event loop.
    */
-  void Run();
-
-  /*!
-   * \brief Queues the last successful source snapshot and captured geometry.
-   *
-   * The newest submission replaces any pending snapshot. CountDriven and
-   *   ActivityDriven sources are both presented.
-   *
-   * \param[in] run Run whose completed source snapshot is copied for
-   *   presentation.
-   * \throws core::GGEMSRecoverable If the GUI is uninitialized or no
-   *   completed snapshot exists.
-   */
-  auto SubmitLastRunSourceSnapshot(ggems::core::GGEMSRun const &run) -> void;
-
-  /*!
-   * \brief Snapshots the Run's current host World for display.
-   *
-   * No simulation execution is required. A Run without a World clears the
-   * displayed geometry. Submit again to display subsequent pose changes.
-   * \param[in] run Run whose World must remain stable during this call.
-   * \throws core::GGEMSRecoverable If the GUI has not been initialized.
-   */
-  auto SubmitRunGeometry(ggems::core::GGEMSRun const &run) -> void;
-
-  /*!
-   * \brief Queues replacement diagnostic traces for the render loop.
-   *
-   * \param[in] segments Owned segments replacing the pending trace set.
-   * \throws core::GGEMSRecoverable If the GUI has not been initialized.
-   */
-  void SubmitParticleTraceSegments(
-    std::vector<ggems::render::GGEMSParticleTraceSegment> segments);
-
-  /*!
-   * \brief Queues diagnostic lines derived from captured observer records.
-   *
-   * \param[in] observer Observer whose current records are converted to trace
-   *   segments.
-   * \throws core::GGEMSRecoverable If the GUI has not been initialized.
-   */
-  void SubmitParticleTracesFromObserver(
-    ggems::core::observer::GGEMSTransportObserver const &observer);
-
-  /*!
-   * \brief Queues removal of traces and cancels a pending replacement.
-   *
-   * \throws core::GGEMSRecoverable If the GUI has not been initialized.
-   */
-  void ClearParticleTraces();
-
-  /*!
-   * \brief Reports whether the window and UI layer exist.
-   *
-   * \return True when GUI initialization has established both objects.
-   */
-  [[nodiscard]] auto IsInitialized() const noexcept -> bool;
+  void Show();
 
   /*!
    * \brief Requests automatic device-type ranking or a Vulkan device by name.
@@ -197,12 +132,37 @@ public:
   void SetVulkanDevice(std::uint32_t enumeration_index);
 
 private:
+  /*!
+   * \brief Creates the window and initializes Vulkan and Dear ImGui.
+   * Returns immediately when the window already exists; failed setup releases
+   * owned resources.
+   * \throws core::GGEMSRecoverable If dimensions or platform initialization
+   * fail.
+   */
+  void Initialize();
+
+  /*!
+   * \brief Processes events and renders until the window closes.
+   * Each iteration waits out any time remaining in its 1/240-second frame
+   * budget. A frame exception ends the loop and prevents rendering from
+   * resuming.
+   * \throws core::GGEMSInternal If initialization has not completed.
+   * \throws core::GGEMSRecoverable If rendering fails or a previous frame
+   *   failed.
+   */
+  void Run();
+
+  /*!
+   * \brief Reports whether the window and UI layer exist.
+   * \return True when GUI initialization has established both objects.
+   */
+  [[nodiscard]] auto IsInitialized() const noexcept -> bool;
+
   /*! \brief Releases GUI resources after waiting for pending device work. */
   void Shutdown() noexcept;
 
   /*!
    * \brief Marks the window framebuffer for swapchain recreation.
-   *
    * \param[in] window GLFW window whose user pointer identifies this
    *   application.
    * \param[in] width New framebuffer width; the callback does not use it.
@@ -213,7 +173,6 @@ private:
 
   /*!
    * \brief Records and presents one frame, handling swapchain invalidation.
-   *
    * \param[in] framebuffer_resized Whether a GLFW resize requires swapchain
    *   recreation.
    */
@@ -222,17 +181,16 @@ private:
   /*! \brief Waits for a usable framebuffer and refreshes presentation. */
   auto RecreateSwapchain() -> void;
 
-  /*! \brief Applies queued data and builds the current presentation frame. */
+  /*! \brief Builds the current presentation frame. */
   auto BuildImGuiFrame() -> void;
 
   /*! \brief Replaces idle scene targets and their ImGui texture binding. */
   auto RecreateSceneRenderTargets() -> void;
 
-  /*! \brief Publishes queued source and geometry data to the current scene. */
-  auto ApplyPendingScene() -> void;
-
-  /*! \brief Applies queued trace replacement or removal while idle. */
-  auto ApplyPendingParticleTraceSegments() -> void;
+  /*!
+   * \brief Displays the selected capture when the history selection changes.
+   */
+  auto ApplySelectedRun() -> void;
 
   /*! \brief Requested GLFW window title. */
   std::string title_;
@@ -279,36 +237,34 @@ private:
   /*! \brief Logical height represented by the current scene target. */
   std::uint32_t scene_target_logical_height_{0U};
 
-  /*! \brief Owned completed snapshot currently shown by the panels. */
-  std::optional<core::sources::GGEMSSourceRunSnapshot>
-    displayed_source_run_snapshot_;
+  /*! \brief One immutable presentation owned independently of the simulation.
+   */
+  struct CapturedRun {
+    /*! \brief Identifier assigned to the successful execution. */
+    std::uint32_t id;
 
-  /*! \brief Protects replacement of pending source and geometry data. */
-  std::mutex pending_scene_mutex_;
+    /*! \brief Committed source poses, populations and shared configurations. */
+    core::sources::GGEMSSourceRunSnapshot sources;
 
-  /*! \brief Newest submitted snapshot awaiting the UI loop. */
-  std::optional<core::sources::GGEMSSourceRunSnapshot>
-    pending_source_run_snapshot_;
+    /*! \brief Scene built from published physical transforms and offsets. */
+    std::shared_ptr<render::GGEMSGeometryScene const> geometry;
 
-  /*! \brief Immutable geometry shared by the renderer and current panels. */
-  std::shared_ptr<render::GGEMSGeometryScene const> displayed_geometry_scene_;
+    /*! \brief Owned diagnostic trajectories for this execution. */
+    std::vector<render::GGEMSParticleTraceSegment> traces;
+  };
 
-  /*! \brief Pending geometry; an engaged null pointer requests removal. */
-  std::optional<std::shared_ptr<render::GGEMSGeometryScene const>>
-    pending_geometry_scene_;
+  /*! \brief Explicit captures with stable element addresses across appends. */
+  std::deque<CapturedRun> captured_runs_;
 
-  /*! \brief Protects queued trace data and clear requests. */
-  std::mutex pending_particle_trace_mutex_;
+  /*! \brief Identifies successive captures using the same published poses. */
+  std::weak_ptr<geometry::GGEMSWorld::PublishedGeometry const>
+    last_captured_geometry_;
 
-  /*! \brief Owned trace segments awaiting upload by the UI loop. */
-  std::vector<ggems::render::GGEMSParticleTraceSegment>
-    pending_particle_trace_segments_;
+  /*! \brief Capture currently shown, or null before the first selection. */
+  CapturedRun const *displayed_run_{nullptr};
 
-  /*! \brief Distinguishes a submitted empty trace set from no submission. */
-  bool has_pending_particle_trace_segments_{false};
-
-  /*! \brief Requests removal of the displayed trace set. */
-  bool pending_particle_trace_clear_{false};
+  /*! \brief Serializes capture insertion and history lookup. */
+  std::mutex capture_mutex_;
 
   /*! \brief Whether shutdown must terminate the GLFW runtime. */
   bool glfw_initialized_{false};
@@ -318,9 +274,6 @@ private:
 
   /*! \brief Latches a terminal frame failure against later loop entry. */
   bool rendering_failed_{false};
-
-  /*! \brief Prevents repeated missing-observer warnings. */
-  bool missing_observer_warning_emitted_{false};
 };
 
 } // namespace ggems::ui

@@ -27,11 +27,13 @@
  * \author Didier BENOIT <didier.benoit@inserm.fr>
  */
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstdint>
 #include <cstddef>
 #include <optional>
+#include <format>
 
 #include <imgui.h>
 #include <imgui_internal.h>
@@ -360,7 +362,7 @@ namespace ggems::ui::detail {
 auto GGEMSImGuiViewportPanel::Build(
   bool &show_window, ImTextureID scene_texture_id, std::uint32_t texture_width,
   std::uint32_t texture_height, GGEMSViewportToolbarIcons const &toolbar_icons,
-  GGEMSWorkbenchState const &workbench) -> Result {
+  GGEMSWorkbenchState &workbench) -> Result {
   Result result{};
 
   ImGuiWindowFlags const window_flags =
@@ -373,6 +375,36 @@ auto GGEMSImGuiViewportPanel::Build(
   }
 
   result.toolbar_action = BuildViewportToolbar(toolbar_icons, workbench);
+
+  if (workbench.run_count >= 2U) {
+    auto const run_id_label = std::format("Run ID: {}", workbench.run_id);
+
+    ImGui::Text("Run %zu / %zu", workbench.run_index + 1U, workbench.run_count);
+    ImGui::SameLine();
+    ImGui::SetCursorPosX(
+      ImGui::GetCursorPosX() +
+      std::max(0.0F, ImGui::GetContentRegionAvail().x -
+                       ImGui::CalcTextSize(run_id_label.c_str()).x));
+    ImGui::TextUnformatted(run_id_label.c_str());
+
+    // ImGui limits integer slider bounds to half their type's range. A
+    // history can contain one capture for every uint32_t Run ID.
+    ImU64 const first = 0U;
+    ImU64 const last = workbench.run_count - 1U;
+    ImU64 index = workbench.run_index;
+
+    ImGui::PushStyleColor(ImGuiCol_SliderGrab,
+                          ImGui::GetStyleColorVec4(ImGuiCol_SliderGrabActive));
+
+    ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x);
+
+    if (ImGui::SliderScalar("##captured_run", ImGuiDataType_U64, &index, &first,
+                            &last, "", ImGuiSliderFlags_NoInput)) {
+      workbench.run_index = static_cast<std::size_t>(index);
+    }
+
+    ImGui::PopStyleColor();
+  }
 
   ImVec2 const available_size = ImGui::GetContentRegionAvail();
 

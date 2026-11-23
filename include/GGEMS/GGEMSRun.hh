@@ -37,6 +37,7 @@
 #include <optional>
 
 #include "GGEMS/GGEMSTimeWindow.hh"
+#include "GGEMS/observer/GGEMSObserverRecord.hh"
 #include "GGEMS/sources/GGEMSSource.hh"
 #include "GGEMS/sources/GGEMSSourceRunSnapshot.hh"
 #include "GGEMS/particles/GGEMSPrimaryStream.hh"
@@ -74,6 +75,28 @@ namespace ggems::core {
  */
 class GGEMSRun {
 public:
+  /*!
+   * \brief Owned capture of the latest successful source window and geometry.
+   */
+  struct CompletedRun {
+    /*! \brief Identifier reserved for this successful execution. */
+    std::uint32_t run_id;
+
+    /*! \brief Whether the source window follows an explicit time schedule. */
+    bool scheduled;
+
+    /*!
+     * \brief Committed source poses, populations and immutable configuration.
+     */
+    sources::GGEMSSourceRunSnapshot sources;
+
+    /*! \brief Uploaded placements, absent for a Run without a World. */
+    std::shared_ptr<geometry::GGEMSWorld::PublishedGeometry const> geometry;
+
+    /*! \brief Bounded diagnostic records copied on explicit capture. */
+    std::vector<observer::GGEMSObserverRecord> observer_records;
+  };
+
   /*! \brief Constructs a run with one implicit default source. */
   GGEMSRun();
 
@@ -141,9 +164,9 @@ public:
    * advance only after successful result checks; a failed run does not promise
    * RNG or history-identifier rollback.
    *
-   * \throws GGEMSRecoverable If uninitialized, already running, exhausted, or
-   * if population planning, observer selection, or transport result checks
-   * fail.
+   * \throws GGEMSRecoverable If uninitialized, already running, out of time
+   * windows or Run IDs, or if population planning, observer selection, or
+   * transport result checks fail.
    * \throws GGEMSFatal If a device operation fails.
    */
   auto Run() -> void;
@@ -207,6 +230,14 @@ public:
     -> std::optional<sources::GGEMSSourceRunSnapshot>;
 
   /*!
+   * \brief Copies the last successful Run and its retained Observer records.
+   * \return Owned source and Observer values with shared immutable placements.
+   * \throws GGEMSRecoverable If no Run has completed successfully or its
+   * retained diagnostic records were replaced before capture.
+   */
+  [[nodiscard]] auto CaptureLastRun() const -> CompletedRun;
+
+  /*!
    * \brief Reports whether diagnostic observation is attached.
    * \return True when an observer object is attached.
    */
@@ -237,6 +268,18 @@ public:
     -> void;
 
 private:
+  /*!
+   * \brief Associates the successful execution with its prepared geometry.
+   * \param[in] run_id Actual identifier reserved for this attempt.
+   * \param[in] snapshot Source poses and population for the completed window.
+   * \param[in,out] observer_result Optional staged diagnostic result.
+   * \pre The caller holds the completed-Run publication lock.
+   */
+  auto PublishCompletedRun(std::uint32_t run_id,
+                           sources::GGEMSSourceRunSnapshot snapshot,
+                           observer::GGEMSTransportObserver *observer_result)
+    -> void;
+
   /*! \brief Guard shared by Run(), ResetTime() and UpdateGeometry(). */
   std::atomic<bool> running_{false};
 
@@ -252,11 +295,18 @@ private:
   /*! \brief Whether the first explicit source replaces the default source. */
   bool uses_implicit_default_source_{true};
 
-  /*! \brief Protects publication and copying of the last source snapshot. */
-  mutable std::mutex source_run_snapshot_mutex_;
+  /*!
+   * \brief Protects the successful Run and its Observer result at publication.
+   */
+  mutable std::mutex completed_run_mutex_;
 
-  /*! \brief Source snapshot from the last successful run. */
-  std::optional<sources::GGEMSSourceRunSnapshot> last_source_run_snapshot_;
+  /*!
+   * \brief Latest successful Run, with records held by the attached Observer.
+   */
+  std::optional<CompletedRun> last_run_;
+
+  /*! \brief Observer revision for a completed Run with retained records. */
+  std::optional<std::uint64_t> last_observer_revision_;
 
   /*! \brief Reserves global history ranges across nonempty runs. */
   particles::GGEMSPrimaryStream primary_stream_;
@@ -264,8 +314,8 @@ private:
   /*! \brief Whether stable runtime preparation completed successfully. */
   bool initialized_{false};
 
-  /*! \brief Identifier reserved for the next execution attempt. */
-  std::uint64_t next_run_id_{0ULL};
+  /*! \brief Count of reserved Run IDs, including failed attempts. */
+  std::uint64_t reserved_run_count_{0ULL};
 
   /*! \brief Whether the source clock follows an explicit schedule. */
   bool has_time_configuration_{false};
@@ -291,6 +341,10 @@ private:
 
   /*! \brief Shared live World, with structure fixed by Initialize(). */
   std::shared_ptr<geometry::GGEMSWorld> world_;
+
+  /*! \brief Placements installed by the last successful geometry upload. */
+  std::shared_ptr<geometry::GGEMSWorld::PublishedGeometry const>
+    prepared_geometry_;
 
   /*! \brief Stable MaterialIDs in analytical occurrence order. */
   std::vector<std::uint32_t> analytical_material_ids_;

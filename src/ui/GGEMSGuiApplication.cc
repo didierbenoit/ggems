@@ -21,7 +21,7 @@
 
 /*!
  * \file
- * \brief Runs the GUI lifecycle and consumes queued diagnostic scene data.
+ * \brief Runs the GUI lifecycle and displays captured Runs.
  *
  * \author Julien BERT <julien.bert@univ-brest.fr>
  * \author Didier BENOIT <didier.benoit@inserm.fr>
@@ -34,7 +34,6 @@
 #include <cstdio>
 #include <memory>
 #include <mutex>
-#include <optional>
 #include <format>
 #include <string>
 #include <string_view>
@@ -53,7 +52,6 @@
 #include "GGEMS/GGEMSException.hh"
 #include "GGEMS/logging/GGEMSLogMacros.hh"
 #include "GGEMS/logging/GGEMSOutputMode.hh"
-#include "GGEMS/observer/GGEMSTransportObserver.hh"
 #include "GGEMS/opencl/GGEMSOpenCL.hh"
 #include "GGEMS/opencl/GGEMSOpenCLContext.hh"
 #include "GGEMS/opencl/GGEMSOpenCLDevice.hh"
@@ -491,8 +489,9 @@ auto GGEMSGuiApplication::RenderFrame(bool framebuffer_resized) -> void {
         GetThemeColorKey(GGEMSThemeRole::SceneBackground)),
       .show_axes = workbench_.show_axes,
       .trace_visibility = workbench_.trace_visibility,
-      .cartesian_grid =
-        displayed_geometry_scene_ ? &workbench_.cartesian_grid : nullptr,
+      .cartesian_grid = displayed_run_ != nullptr && displayed_run_->geometry
+                          ? &workbench_.cartesian_grid
+                          : nullptr,
       .selected_volume_id = workbench_.selected_volume_id,
       .selected_mesh_component = workbench_.selected_mesh_component,
       .geometry_appearance = workbench_.geometry_appearance,
@@ -545,90 +544,48 @@ auto GGEMSGuiApplication::RecreateSceneRenderTargets() -> void {
 }
 
 // -----------------------------------------------------------------------------
-
-auto GGEMSGuiApplication::ApplyPendingScene() -> void {
-  std::optional<core::sources::GGEMSSourceRunSnapshot> snapshot{};
-  std::optional<std::shared_ptr<render::GGEMSGeometryScene const>> geometry{};
+auto GGEMSGuiApplication::ApplySelectedRun() -> void {
+  auto const *previous = displayed_run_;
 
   {
-    std::scoped_lock lock{pending_scene_mutex_};
-
-    snapshot = std::move(pending_source_run_snapshot_);
-    pending_source_run_snapshot_.reset();
-    geometry = std::move(pending_geometry_scene_);
-    pending_geometry_scene_.reset();
-  }
-
-  if (snapshot) {
-    workbench_.trace_visibility.ReconcileSourceCount(
-      snapshot->GetRecords().size());
-    ++workbench_.source_presentation_revision;
-    displayed_source_run_snapshot_ = std::move(*snapshot);
-  }
-
-  if (geometry) {
-    device_->GetDevice().waitIdle();
-    scene_renderer_->SetGeometryScene(*geometry);
-    displayed_geometry_scene_ = std::move(*geometry);
-    workbench_.selected_volume_id.reset();
-    workbench_.selected_mesh_component.reset();
-    workbench_.selected_geometry_group.reset();
-    ++workbench_.geometry_presentation_revision;
-
-    if (displayed_geometry_scene_) {
-      workbench_.geometry_appearance.Reset(*displayed_geometry_scene_);
-      workbench_.camera.FrameWorld(
-        displayed_geometry_scene_->world_half_extent_m);
-    } else {
-      workbench_.geometry_appearance.Clear();
-      workbench_.camera = detail::GGEMSSceneCamera{};
-    }
-  }
-}
-
-// -----------------------------------------------------------------------------
-
-auto GGEMSGuiApplication::ApplyPendingParticleTraceSegments() -> void {
-  std::vector<ggems::render::GGEMSParticleTraceSegment> segments{};
-  bool apply_segments{false};
-  bool clear_segments{false};
-
-  {
-    std::scoped_lock lock{pending_particle_trace_mutex_};
-
-    if (has_pending_particle_trace_segments_) {
-      segments = std::move(pending_particle_trace_segments_);
-      pending_particle_trace_segments_.clear();
-      has_pending_particle_trace_segments_ = false;
-      apply_segments = true;
+    std::scoped_lock lock{capture_mutex_};
+    if (captured_runs_.empty()) {
+      return;
     }
 
-    if (pending_particle_trace_clear_) {
-      pending_particle_trace_clear_ = false;
-      clear_segments = true;
+    if (workbench_.run_count != captured_runs_.size()) {
+      workbench_.run_count = captured_runs_.size();
+      workbench_.run_index = workbench_.run_count - 1U;
     }
+
+    displayed_run_ = &captured_runs_[workbench_.run_index];
   }
 
-  if (!apply_segments && !clear_segments) {
+  if (displayed_run_ == previous) {
     return;
   }
 
-  device_->GetDevice().waitIdle();
+  auto const &capture = *displayed_run_;
+  workbench_.run_id = capture.id;
+  workbench_.trace_visibility.ReconcileSourceCount(
+    capture.sources.GetRecords().size());
 
-  if (clear_segments) {
-    scene_renderer_->ClearParticleTraces();
+  device_->GetDevice().waitIdle();
+  scene_renderer_->SetParticleTraceSegments(capture.traces);
+  if (previous == nullptr || previous->geometry != capture.geometry) {
+    scene_renderer_->SetGeometryScene(capture.geometry, previous != nullptr);
   }
 
-  if (apply_segments) {
-    scene_renderer_->SetParticleTraceSegments(segments);
+  if (previous == nullptr && capture.geometry) {
+    workbench_.geometry_appearance.Reset(*capture.geometry);
+    workbench_.camera.FrameWorld(capture.geometry->world_half_extent_m);
   }
 }
 
 // -----------------------------------------------------------------------------
 
 auto GGEMSGuiApplication::BuildImGuiFrame() -> void {
-  ApplyPendingScene();
-  ApplyPendingParticleTraceSegments();
+  ApplySelectedRun();
 
   imgui_integration_->BeginFrame();
 
@@ -670,10 +627,10 @@ auto GGEMSGuiApplication::BuildImGuiFrame() -> void {
       .scene_texture_logical_height = scene_target_logical_height_,
       .swapchain_width = swapchain_extent.width,
       .swapchain_height = swapchain_extent.height,
-      .source_run_snapshot = displayed_source_run_snapshot_.has_value()
-                               ? &displayed_source_run_snapshot_.value()
-                               : nullptr,
-      .geometry_scene = displayed_geometry_scene_.get(),
+      .source_run_snapshot =
+        displayed_run_ ? &displayed_run_->sources : nullptr,
+      .geometry_scene =
+        displayed_run_ ? displayed_run_->geometry.get() : nullptr,
       .output_state = &core::GetOutputState(),
     },
     device_status_, workbench_);
@@ -681,96 +638,55 @@ auto GGEMSGuiApplication::BuildImGuiFrame() -> void {
 
 // -----------------------------------------------------------------------------
 
-auto GGEMSGuiApplication::SubmitLastRunSourceSnapshot(
-  ggems::core::GGEMSRun const &run) -> void {
-  if (!IsInitialized()) {
-    throw ggems::core::GGEMSRecoverable(
-      "GGEMS GuiMode must be initialized before submitting a source "
-      "snapshot.");
+void GGEMSGuiApplication::CaptureRun(core::GGEMSRun const &run) {
+  auto completed = run.CaptureLastRun();
+  std::scoped_lock lock{capture_mutex_};
+
+  auto const *previous =
+    captured_runs_.empty() ? nullptr : &captured_runs_.back();
+
+  if (previous != nullptr) {
+    if (&previous->sources.GetSourceConfiguration() !=
+        &completed.sources.GetSourceConfiguration()) {
+      throw core::GGEMSRecoverable(
+        "A GUI capture sequence must use the same initialized GGEMSRun.");
+    }
+
+    if (previous->id >= completed.run_id) {
+      throw core::GGEMSRecoverable(
+        "This completed Run has already been captured.");
+    }
   }
 
-  auto snapshot = run.GetLastSourceRunSnapshot();
+  std::shared_ptr<render::GGEMSGeometryScene const> scene;
 
-  if (!snapshot.has_value()) {
-    throw ggems::core::GGEMSRecoverable(
-      "GGEMSRun has no successfully completed source snapshot to submit.");
+  if (completed.geometry) {
+    if (previous != nullptr &&
+        last_captured_geometry_.lock() == completed.geometry) {
+      scene = previous->geometry;
+    } else {
+      scene = std::make_shared<render::GGEMSGeometryScene const>(
+        render::BuildGeometryScene(
+          *run.GetWorld(), *completed.geometry,
+          previous != nullptr ? previous->geometry.get() : nullptr));
+    }
   }
 
-  if (!run.HasObserver() && !missing_observer_warning_emitted_) {
-    missing_observer_warning_emitted_ = true;
+  captured_runs_.push_back({
+    .id = completed.run_id,
+    .sources = std::move(completed.sources),
+    .geometry = std::move(scene),
+    .traces = render::BuildParticleTraceSegments(completed.observer_records),
+  });
 
-    GGEMS_WARN("Gui",
-               "No GGEMSTransportObserver is attached to this GGEMSRun. "
-               "GuiMode can display the scene, but no particle trajectories "
-               "will be available.");
-  }
-
-  auto const *world = run.GetWorld();
-  auto geometry = world != nullptr
-                    ? std::make_shared<render::GGEMSGeometryScene const>(
-                        render::BuildGeometryScene(*world))
-                    : nullptr;
-
-  std::scoped_lock lock{pending_scene_mutex_};
-  pending_source_run_snapshot_ = std::move(*snapshot);
-  pending_geometry_scene_ = std::move(geometry);
+  last_captured_geometry_ = completed.geometry;
 }
 
 // -----------------------------------------------------------------------------
 
-auto GGEMSGuiApplication::SubmitRunGeometry(ggems::core::GGEMSRun const &run)
-  -> void {
-  if (!IsInitialized()) {
-    throw ggems::core::GGEMSRecoverable(
-      "GGEMS GuiMode must be initialized before submitting geometry.");
-  }
-
-  auto const *world = run.GetWorld();
-  auto geometry = world != nullptr
-                    ? std::make_shared<render::GGEMSGeometryScene const>(
-                        render::BuildGeometryScene(*world))
-                    : nullptr;
-
-  std::scoped_lock lock{pending_scene_mutex_};
-  pending_geometry_scene_ = std::move(geometry);
+void GGEMSGuiApplication::Show() {
+  Initialize();
+  Run();
 }
 
-// -----------------------------------------------------------------------------
-
-void GGEMSGuiApplication::SubmitParticleTraceSegments(
-  std::vector<ggems::render::GGEMSParticleTraceSegment> segments) {
-  if (!IsInitialized()) {
-    throw ggems::core::GGEMSRecoverable(
-      "GGEMS GuiMode must be initialized before submitting particle traces.");
-  }
-
-  std::scoped_lock lock{pending_particle_trace_mutex_};
-
-  pending_particle_trace_segments_ = std::move(segments);
-  has_pending_particle_trace_segments_ = true;
-  pending_particle_trace_clear_ = false;
-}
-
-// -----------------------------------------------------------------------------
-
-void GGEMSGuiApplication::SubmitParticleTracesFromObserver(
-  ggems::core::observer::GGEMSTransportObserver const &observer) {
-  SubmitParticleTraceSegments(
-    ggems::render::BuildParticleTraceSegments(observer.GetRecords()));
-}
-
-// -----------------------------------------------------------------------------
-
-void GGEMSGuiApplication::ClearParticleTraces() {
-  if (!IsInitialized()) {
-    throw ggems::core::GGEMSRecoverable(
-      "GGEMS GuiMode must be initialized before clearing particle traces.");
-  }
-
-  std::scoped_lock lock{pending_particle_trace_mutex_};
-
-  pending_particle_trace_segments_.clear();
-  has_pending_particle_trace_segments_ = false;
-  pending_particle_trace_clear_ = true;
-}
 } // namespace ggems::ui

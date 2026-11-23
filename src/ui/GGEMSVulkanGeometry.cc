@@ -50,6 +50,35 @@
 
 namespace ggems::ui::detail {
 
+namespace {
+/*!
+ * \brief Stores mesh range translations in physical occurrence order.
+ * \param[in] scene Geometry supplying local OBJ offsets in meters.
+ * \param[out] cursor Start of the mapped mesh descriptor range.
+ * \return First byte following the translation table.
+ */
+auto WriteMeshTranslations(render::GGEMSGeometryScene const &scene,
+                           std::byte *cursor) -> std::byte * {
+  for (auto const &occurrence : scene.occurrences) {
+    if (occurrence.indexed_mesh) {
+      for (auto const &range : occurrence.indexed_mesh->ranges) {
+        std::array<float, 3> const translation{
+          static_cast<float>(range.translation_m[0]),
+          static_cast<float>(range.translation_m[1]),
+          static_cast<float>(range.translation_m[2]),
+        };
+
+        std::memcpy(cursor, translation.data(), sizeof(translation));
+
+        cursor += sizeof(translation);
+      }
+    }
+  }
+
+  return cursor;
+}
+} // namespace
+
 auto GGEMSVulkanGeometry::Initialize(
   vk::raii::PhysicalDevice const &physical_device,
   vk::raii::Device const &device, vk::Format color_format,
@@ -254,7 +283,8 @@ auto GGEMSVulkanGeometry::Shutdown() noexcept -> void {
 // -----------------------------------------------------------------------------
 
 auto GGEMSVulkanGeometry::SetScene(
-  std::shared_ptr<render::GGEMSGeometryScene const> scene) -> void {
+  std::shared_ptr<render::GGEMSGeometryScene const> scene, bool same_topology)
+  -> void {
 
   if (!scene) {
     descriptor_buffer_ = nullptr;
@@ -273,6 +303,10 @@ auto GGEMSVulkanGeometry::SetScene(
   auto const profile_offset =
     ((shape_bytes + alignment - 1U) / alignment) * alignment;
 
+  auto const cells = scene->voxel_cells
+                       ? std::span<std::uint32_t const>{*scene->voxel_cells}
+                       : std::span<std::uint32_t const>{};
+
   // Vulkan requires a nonempty descriptor range even when no Polyhedra uses it.
   auto const profile_bytes = static_cast<vk::DeviceSize>(
     std::max(scene->profiles.size(), std::size_t{1U}) *
@@ -282,11 +316,24 @@ auto GGEMSVulkanGeometry::SetScene(
     ((profile_offset + profile_bytes + alignment - 1U) / alignment) * alignment;
 
   auto const cell_bytes = static_cast<vk::DeviceSize>(
-    std::max(scene->voxel_cells.size(), std::size_t{1U}) *
-    sizeof(std::uint32_t));
+    std::max(cells.size(), std::size_t{1U}) * sizeof(std::uint32_t));
 
   auto const mesh_offset =
     ((cell_offset + cell_bytes + alignment - 1U) / alignment) * alignment;
+
+  if (same_topology) {
+    if (!scene->mesh_assets.empty()) {
+      auto *bytes = static_cast<std::byte *>(
+        descriptor_memory_.mapMemory(0U, vk::WholeSize));
+
+      WriteMeshTranslations(*scene, bytes + mesh_offset);
+
+      descriptor_memory_.unmapMemory();
+    }
+
+    scene_ = std::move(scene);
+    return;
+  }
 
   // Relative byte offsets in binding 3 address packed XYZ triples.
   vk::DeviceSize mesh_bytes{};
@@ -363,25 +410,12 @@ auto GGEMSVulkanGeometry::SetScene(
   auto *bytes = static_cast<std::byte *>(mapped);
 
   auto *const mesh_begin = bytes + mesh_offset;
-  auto *cursor = mesh_begin;
 
-  for (auto const &occurrence : scene->occurrences) {
-    if (occurrence.indexed_mesh) {
-      for (auto const &range : occurrence.indexed_mesh->ranges) {
-        std::array<float, 3> const translation{
-          static_cast<float>(range.translation_m[0]),
-          static_cast<float>(range.translation_m[1]),
-          static_cast<float>(range.translation_m[2])};
-
-        std::memcpy(cursor, translation.data(), sizeof(translation));
-
-        cursor += sizeof(translation);
-      }
-    }
-  }
+  auto *cursor = WriteMeshTranslations(*scene, mesh_begin);
 
   for (std::size_t index = 0U; index < scene->meshes.size(); ++index) {
     auto shape = scene->meshes[index].shape;
+
     if (shape.header[0] ==
         static_cast<std::uint32_t>(render::GGEMSGeometryKind::Mesh)) {
       auto const &asset = *scene->mesh_assets[shape.header[1]];
@@ -410,9 +444,8 @@ auto GGEMSVulkanGeometry::SetScene(
 
   std::memset(bytes + cell_offset, 0, static_cast<std::size_t>(cell_bytes));
 
-  if (!scene->voxel_cells.empty()) {
-    std::memcpy(bytes + cell_offset, scene->voxel_cells.data(),
-                scene->voxel_cells.size() * sizeof(std::uint32_t));
+  if (!cells.empty()) {
+    std::memcpy(bytes + cell_offset, cells.data(), cells.size_bytes());
   }
 
   memory.unmapMemory();

@@ -348,7 +348,7 @@ TEST_F(GGEMSRunTest, RepeatedStaticRunsKeepPrimaryBirthTimeAtZero) {
 
   ASSERT_NO_THROW(run.Initialize());
 
-  for (std::uint64_t expected_run_id = 0ULL; expected_run_id < 2ULL;
+  for (std::uint32_t expected_run_id = 0U; expected_run_id < 2U;
        ++expected_run_id) {
     ASSERT_NO_THROW(run.Run());
     auto const source_records =
@@ -401,7 +401,7 @@ TEST_F(GGEMSRunTest, AdvancesConfiguredWindowsAndResetOnlyRewindsTime) {
   ASSERT_NO_THROW(run.Run());
   auto first_records = BuildSortedSourceRecordSnapshot(observer->GetRecords());
   ASSERT_EQ(first_records.size(), 1U);
-  EXPECT_EQ(first_records[0U].run_id, 0ULL);
+  EXPECT_EQ(first_records[0U].run_id, 0U);
   EXPECT_EQ(first_records[0U].global_primary_id, 0ULL);
   EXPECT_EQ(first_records[0U].time_ps, 10ULL);
   EXPECT_EQ(run.GetCurrentTimePicoSecond(), 18ULL);
@@ -411,7 +411,7 @@ TEST_F(GGEMSRunTest, AdvancesConfiguredWindowsAndResetOnlyRewindsTime) {
   ASSERT_NO_THROW(run.Run());
   auto second_records = BuildSortedSourceRecordSnapshot(observer->GetRecords());
   ASSERT_EQ(second_records.size(), 1U);
-  EXPECT_EQ(second_records[0U].run_id, 1ULL);
+  EXPECT_EQ(second_records[0U].run_id, 1U);
   EXPECT_EQ(second_records[0U].global_primary_id, 1ULL);
   EXPECT_EQ(second_records[0U].time_ps, 18ULL);
   EXPECT_EQ(run.GetCurrentTimePicoSecond(), 25ULL);
@@ -444,7 +444,7 @@ TEST_F(GGEMSRunTest, AdvancesConfiguredWindowsAndResetOnlyRewindsTime) {
   ASSERT_NO_THROW(run.Run());
   auto reset_records = BuildSortedSourceRecordSnapshot(observer->GetRecords());
   ASSERT_EQ(reset_records.size(), 1U);
-  EXPECT_EQ(reset_records[0U].run_id, 2ULL);
+  EXPECT_EQ(reset_records[0U].run_id, 2U);
   EXPECT_EQ(reset_records[0U].global_primary_id, 2ULL);
   EXPECT_EQ(reset_records[0U].time_ps, 10ULL);
 
@@ -532,7 +532,7 @@ TEST_F(GGEMSRunTest,
   ASSERT_NO_THROW(run.Run());
   auto first_records = BuildSortedSourceRecordSnapshot(observer->GetRecords());
   ASSERT_EQ(first_records.size(), 1U);
-  EXPECT_EQ(first_records[0U].run_id, 0ULL);
+  EXPECT_EQ(first_records[0U].run_id, 0U);
   EXPECT_EQ(first_records[0U].global_primary_id, 0ULL);
   EXPECT_EQ(first_records[0U].time_ps, 0ULL);
 
@@ -556,7 +556,7 @@ TEST_F(GGEMSRunTest,
   ASSERT_NO_THROW(run.Run());
   auto third_records = BuildSortedSourceRecordSnapshot(observer->GetRecords());
   ASSERT_EQ(third_records.size(), 1U);
-  EXPECT_EQ(third_records[0U].run_id, 2ULL);
+  EXPECT_EQ(third_records[0U].run_id, 2U);
   EXPECT_EQ(third_records[0U].global_primary_id, 1ULL);
   EXPECT_EQ(third_records[0U].time_ps, 2ULL);
 
@@ -603,7 +603,7 @@ TEST_F(GGEMSRunTest, RejectsSecondInitializeAndRemainsUsable) {
   ASSERT_NO_THROW(run.Initialize());
   EXPECT_THROW(run.Initialize(), ggems::core::GGEMSRecoverable);
 
-  for (std::uint64_t run_id = 0; run_id < 2; ++run_id) {
+  for (std::uint32_t run_id = 0; run_id < 2; ++run_id) {
     ASSERT_NO_THROW(run.Run());
 
     auto const records =
@@ -768,7 +768,7 @@ TEST_F(GGEMSRunTest, ReservesDisjointRangesForVariableSequentialSourceCounts) {
   ASSERT_EQ(first_source_records.size(), 3U);
   EXPECT_EQ(observer->GetCapturedPrimaryCount(), 3U);
 
-  std::uint64_t first_run_id = first_source_records.front().run_id;
+  std::uint32_t first_run_id = first_source_records.front().run_id;
 
   for (std::size_t index = 0U; index < first_source_records.size(); ++index) {
     EXPECT_EQ(first_source_records[index].run_id, first_run_id);
@@ -786,9 +786,9 @@ TEST_F(GGEMSRunTest, ReservesDisjointRangesForVariableSequentialSourceCounts) {
   ASSERT_EQ(second_source_records.size(), 5U);
   EXPECT_EQ(observer->GetCapturedPrimaryCount(), 5U);
 
-  std::uint64_t const second_run_id = second_source_records.front().run_id;
+  std::uint32_t const second_run_id = second_source_records.front().run_id;
 
-  EXPECT_EQ(second_run_id, first_run_id + 1ULL);
+  EXPECT_EQ(second_run_id, first_run_id + 1U);
 
   for (std::size_t index = 0U; index < second_source_records.size(); ++index) {
     EXPECT_EQ(second_source_records[index].run_id, second_run_id);
@@ -861,7 +861,7 @@ TEST_F(GGEMSRunTest, FirstAddSourceReplacesImplicitDefault) {
 
   ASSERT_EQ(source_records.size(), 3U);
 
-  std::uint64_t run_id = source_records.front().run_id;
+  std::uint32_t run_id = source_records.front().run_id;
 
   for (std::size_t index = 0U; index < source_records.size(); ++index) {
     EXPECT_EQ(source_records[index].run_id, run_id);
@@ -950,7 +950,7 @@ TEST_F(GGEMSRunTest, RunsWithDisabledSlotBetweenActiveSources) {
 
   ASSERT_EQ(source_records.size(), 5U);
 
-  std::uint64_t run_id = source_records.front().run_id;
+  std::uint32_t run_id = source_records.front().run_id;
 
   for (std::size_t index = 0U; index < source_records.size(); ++index) {
     EXPECT_EQ(source_records[index].run_id, run_id);
@@ -1004,7 +1004,7 @@ TEST_F(GGEMSRunTest, AlternatesActiveSourceAcrossSequentialRuns) {
   ASSERT_EQ(first_source_records.size(), 2U);
   EXPECT_EQ(observer->GetCapturedPrimaryCount(), 2U);
 
-  std::uint64_t const first_run_id = first_source_records.front().run_id;
+  std::uint32_t const first_run_id = first_source_records.front().run_id;
 
   for (std::size_t index = 0U; index < first_source_records.size(); ++index) {
     EXPECT_EQ(first_source_records[index].run_id, first_run_id);
@@ -1027,7 +1027,7 @@ TEST_F(GGEMSRunTest, AlternatesActiveSourceAcrossSequentialRuns) {
   ASSERT_EQ(second_source_records.size(), 3U);
   EXPECT_EQ(observer->GetCapturedPrimaryCount(), 3U);
 
-  std::uint64_t const second_run_id = second_source_records.front().run_id;
+  std::uint32_t const second_run_id = second_source_records.front().run_id;
   EXPECT_NE(second_run_id, first_run_id);
 
   for (std::size_t index = 0U; index < 3U; ++index) {
@@ -1080,7 +1080,7 @@ TEST_F(GGEMSRunTest, RebuildsMultipleActiveSourceRangesAcrossSequentialRuns) {
   ASSERT_EQ(first_source_records.size(), 8U);
   EXPECT_EQ(observer->GetCapturedPrimaryCount(), 8U);
 
-  std::uint64_t first_run_id = first_source_records.front().run_id;
+  std::uint32_t first_run_id = first_source_records.front().run_id;
 
   for (std::size_t index = 0U; index < first_source_records.size(); ++index) {
     EXPECT_EQ(first_source_records[index].run_id, first_run_id);
@@ -1105,9 +1105,9 @@ TEST_F(GGEMSRunTest, RebuildsMultipleActiveSourceRangesAcrossSequentialRuns) {
   ASSERT_EQ(second_source_records.size(), 6U);
   EXPECT_EQ(observer->GetCapturedPrimaryCount(), 6U);
 
-  std::uint64_t const second_run_id = second_source_records.front().run_id;
+  std::uint32_t const second_run_id = second_source_records.front().run_id;
 
-  EXPECT_EQ(second_run_id, first_run_id + 1ULL);
+  EXPECT_EQ(second_run_id, first_run_id + 1U);
 
   for (std::size_t index = 0U; index < 6U; ++index) {
     auto const &record = second_source_records[index];
@@ -1141,7 +1141,7 @@ TEST_F(GGEMSRunTest, PreservesObserverResultWhenNextCaptureIsInvalid) {
 
   ASSERT_FALSE(observer->GetRecords().empty());
 
-  std::uint64_t const successful_run_id = observer->GetRecords().front().run_id;
+  std::uint32_t const successful_run_id = observer->GetRecords().front().run_id;
 
   std::uint32_t const successful_record_count = observer->GetRecordCount();
   std::uint32_t const successful_captured_primary_count =

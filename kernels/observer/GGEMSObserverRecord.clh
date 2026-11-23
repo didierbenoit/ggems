@@ -21,7 +21,6 @@
 /*!
  * \file
  * \brief Captures bounded diagnostic particle records in global memory.
- *
  * Observer capture does not change Transport state or consume RNG draws.
  *
  * \author Julien BERT <julien.bert@univ-brest.fr>
@@ -106,7 +105,7 @@ typedef struct GGEMSObserverCounters {
  */
 typedef struct GGEMSObserverRecord {
   /*! \brief Run identity supplied by the dispatching host. */
-  ulong run_id;
+  uint run_id;
   /*! \brief Global identity of the primary owning this history. */
   ulong global_primary_id;
 
@@ -173,7 +172,6 @@ typedef struct GGEMSObserverRecord {
 
 /*!
  * \brief Tests the union of configured primary-history capture rules.
- *
  * \param[in] config Immutable global selection record.
  * \param[in] source_index Source-array slot of the primary.
  * \param[in] source_local_primary_id Index within that source population.
@@ -205,11 +203,9 @@ static inline uint GGEMS_ObserverShouldCapturePrimary(
 
 /*!
  * \brief Atomically reserves one slot without exceeding the record capacity.
- *
  * The successful caller exclusively owns its slot. Capacity exhaustion
  * increments overflow_count and leaves record_count capped. No particle
  * state or scientific completion counter is affected.
- *
  * \param[in,out] counters Global host-initialized capture counters.
  * \param[in] record_capacity Writable record count, not bytes.
  * \return Reserved slot index, or GGEMS_INVALID_ID_U32 when full.
@@ -258,11 +254,9 @@ static inline uint GGEMS_ObserverPositionRepresentable(float coordinate) {
 
 /*!
  * \brief Reserves and writes one diagnostic copy of a particle event.
- *
  * A full buffer records overflow without publishing an event. Coordinate
  * conversion is diagnostic only; invalid coordinates produce one explicit
  * position_valid failure and zero coordinates, not a Transport correction.
- *
  * \param[in,out] counters Global atomic reservation and overflow counters.
  * \param[out] records Global buffer writable for record_capacity entries.
  * \param[in] record_capacity Number of available record slots.
@@ -277,7 +271,7 @@ static inline uint GGEMS_ObserverPositionRepresentable(float coordinate) {
 static inline void GGEMS_ObserverRecordParticle(
   volatile __global GGEMSObserverCounters *counters,
   __global GGEMSObserverRecord *records, uint record_capacity, uint record_kind,
-  ulong run_id, ulong global_primary_id, ulong source_local_primary_id,
+  uint run_id, ulong global_primary_id, ulong source_local_primary_id,
   uint source_index, GGEMSParticleState particle,
   ulong deposited_energy_micro_eV) {
   uint record_index = GGEMS_ObserverReserveRecord(counters, record_capacity);

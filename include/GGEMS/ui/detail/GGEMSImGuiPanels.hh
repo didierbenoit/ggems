@@ -21,8 +21,7 @@
 
 /*!
  * \file
- * \brief Builds device status, scene hierarchy, and selection panels.
- *
+ * \brief Builds device status, Source, Inspector, and camera panels.
  * \author Julien BERT <julien.bert@univ-brest.fr>
  * \author Didier BENOIT <didier.benoit@inserm.fr>
  */
@@ -43,7 +42,6 @@ namespace ggems::ui::detail {
 
 /*!
  * \brief Displays renderer, compute, and presentation status.
- *
  * \param[in,out] show_window Panel visibility, updated when the window closes.
  * \param[in] device_status Captured renderer and compute device descriptions.
  * \param[in] swapchain_width Presentation image width in physical pixels.
@@ -60,24 +58,9 @@ auto BuildStatusPanel(bool &show_window,
                       render::GGEMSGeometryScene const *geometry_scene) -> void;
 
 /*!
- * \brief Displays submitted sources and scene presentation controls.
- *
- * \param[in,out] show_window Panel visibility, updated when the window closes.
- * \param[in,out] workbench Scene selection and trace visibility controls.
- * \param[in] source_run_snapshot Borrowed completed source snapshot, or null
- *   when absent.
- * \param[in] geometry_scene Borrowed geometry presentation, or null if absent.
- */
-auto BuildScenePanel(
-  bool &show_window, GGEMSWorkbenchState &workbench,
-  core::sources::GGEMSSourceRunSnapshot const *source_run_snapshot,
-  render::GGEMSGeometryScene const *geometry_scene) -> void;
-
-/*!
  * \brief Displays the real completed source snapshot in its own panel.
- *
  * \param[in,out] show_window Panel visibility, updated when the window closes.
- * \param[in,out] workbench Shared source revision and trace visibility.
+ * \param[in,out] workbench Shared per-source trace visibility.
  * \param[in] source_run_snapshot Borrowed completed snapshot, or null if
  * absent.
  */
@@ -86,21 +69,29 @@ auto BuildSourcePanel(
   core::sources::GGEMSSourceRunSnapshot const *source_run_snapshot) -> void;
 
 /*!
- * \brief Displays the selected category and unavailable-property labels.
- *
- * \param[in,out] show_window Panel visibility, updated when the window closes.
- * \param[in] selection Scene category currently selected for inspection.
+ * \brief Displays the selected geometry group, volume, or OBJ object.
+ * \param[in,out] workbench Selected row and Inspector window visibility.
+ * \param[in] scene Displayed geometry, or null when absent.
  */
-auto BuildInspectorPanel(bool &show_window,
-                         GGEMSWorkbenchState::SceneSelection selection) -> void;
+auto BuildInspectorPanel(GGEMSWorkbenchState &workbench,
+                         render::GGEMSGeometryScene const *scene) -> void;
+
+/*!
+ * \brief Displays properties of the selected physical group, volume or object.
+ * \param[in] workbench Physical row selected in the Volumes tree.
+ * \param[in] scene Displayed geometry, or null when absent.
+ * \return Whether a physical selection was displayed.
+ */
+[[nodiscard]] auto
+BuildSelectedGeometryMetadata(GGEMSWorkbenchState const &workbench,
+                              render::GGEMSGeometryScene const *scene) -> bool;
 
 /*!
  * \brief Displays current camera state and input without navigation controls.
- *
  * \param[in,out] show_window Panel visibility, updated when the window closes.
  * \param[in] camera Camera read without changing navigation or projection.
  * \param[in] camera_input Deltas passed to the camera this frame, or zero
- *   when the viewport is hidden.
+ * when the viewport is hidden.
  * \param[in] grid Current grid scale and selected cursor reference plane.
  * \param[in] world_loaded Whether physical World bounds are available.
  */

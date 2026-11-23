@@ -41,7 +41,7 @@ namespace ggems::core::particles {
  */
 struct GGEMSPrimaryStreamRunView {
   /*! \brief Run label supplied by the caller. */
-  std::uint64_t run_id{0ULL};
+  std::uint32_t run_id{0ULL};
 
   /*! \brief Number of reserved primaries. */
   std::uint64_t source_primary_count{0ULL};
@@ -97,7 +97,7 @@ public:
    * \return The run label, count, and first identifier before the unchecked
    * advance. An empty reservation consumes no identifiers.
    */
-  [[nodiscard]] auto PrepareRun(std::uint64_t run_id,
+  [[nodiscard]] auto PrepareRun(std::uint32_t run_id,
                                 std::uint64_t primary_count)
     -> GGEMSPrimaryStreamRunView;
 

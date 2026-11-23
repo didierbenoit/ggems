@@ -339,7 +339,7 @@ RunStream(ocl::GGEMSOpenCLContext &context, cl::Program const &program,
   kernel.SetArgSVMPointer(9U, observed_counts.GetData());
   kernel.SetArgSVMPointer(10U, observations.GetData());
   kernel.SetArg(11U, cl_uint{2});
-  kernel.SetArg(12U, cl_ulong{0});
+  kernel.SetArg(12U, cl_uint{0});
   kernel.SetArg(13U, cl_uint{workers});
   kernel.SetArgSVMPointer(14U, energies.GetData());
   kernel.SetArgSVMPointer(15U, values.GetData());

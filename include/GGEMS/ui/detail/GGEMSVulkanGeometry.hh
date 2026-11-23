@@ -99,12 +99,14 @@ public:
    * never the full label field or per-cell meshes.
    *
    * \param[in] scene Prepared scene, or null to clear the displayed geometry.
+   * \param[in] same_topology True when only placements of the displayed
+   * frozen World changed. Reuses the buffer and refreshes OBJ offsets.
    * \throws core::GGEMSInternal If descriptor ranges exceed the device limit or
    * no host-visible coherent memory type exists.
    * \throws vk::SystemError If buffer allocation, binding, or mapping fails.
    */
-  auto SetScene(std::shared_ptr<ggems::render::GGEMSGeometryScene const> scene)
-    -> void;
+  auto SetScene(std::shared_ptr<ggems::render::GGEMSGeometryScene const> scene,
+                bool same_topology = false) -> void;
 
   /*!
    * \brief Borrows the retained scene without extending its shared ownership.

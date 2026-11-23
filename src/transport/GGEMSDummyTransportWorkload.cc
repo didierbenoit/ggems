@@ -415,7 +415,7 @@ GGEMSDummyTransportWorkload::Run(GGEMSDummyTransportRunConfig const &config) {
   kernel.SetArgSVMPointer(argument_index++, observer_records);
   kernel.SetArg(argument_index++,
                 static_cast<cl_uint>(observer_record_capacity_));
-  kernel.SetArg(argument_index++, static_cast<cl_ulong>(config.run_id));
+  kernel.SetArg(argument_index++, static_cast<cl_uint>(config.run_id));
   kernel.SetArg(argument_index++, static_cast<cl_uint>(worker_count_));
 
   if (!(argument_index == k_expected_argument_count)) {

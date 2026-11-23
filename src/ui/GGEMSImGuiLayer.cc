@@ -118,11 +118,6 @@ auto GGEMSImGuiLayer::BuildFrame(
       workbench.trace_visibility.IsGlobalVisible(), inputs.geometry_scene);
   }
 
-  if (workbench.show_scene_panel) {
-    detail::BuildScenePanel(workbench.show_scene_panel, workbench,
-                            inputs.source_run_snapshot, inputs.geometry_scene);
-  }
-
   if (workbench.show_source_panel) {
     detail::BuildSourcePanel(workbench.show_source_panel, workbench,
                              inputs.source_run_snapshot);
@@ -173,8 +168,7 @@ auto GGEMSImGuiLayer::BuildFrame(
   }
 
   if (workbench.show_inspector_panel) {
-    detail::BuildInspectorPanel(workbench.show_inspector_panel,
-                                workbench.selected_scene_item);
+    detail::BuildInspectorPanel(workbench, inputs.geometry_scene);
   }
 
   if (initial_layout || menu_actions.reset_layout) {
@@ -221,7 +215,6 @@ auto GGEMSImGuiLayer::BuildMainDockspace(detail::GGEMSWorkbenchState &workbench)
 
     workbench.show_output_panel = true;
     workbench.show_status_panel = true;
-    workbench.show_scene_panel = false;
     workbench.show_viewport_panel = true;
     workbench.show_inspector_panel = false;
     workbench.show_camera_panel = true;
@@ -252,7 +245,6 @@ auto GGEMSImGuiLayer::BuildMainMenuBar(detail::GGEMSWorkbenchState &workbench)
   if (ImGui::BeginMenu("View")) {
     ImGui::MenuItem("Output", nullptr, &workbench.show_output_panel);
     ImGui::MenuItem("Status", nullptr, &workbench.show_status_panel);
-    ImGui::MenuItem("Scene", nullptr, &workbench.show_scene_panel);
     ImGui::MenuItem("Viewport", nullptr, &workbench.show_viewport_panel);
     ImGui::MenuItem("Inspector", nullptr, &workbench.show_inspector_panel);
     ImGui::MenuItem("Camera", nullptr, &workbench.show_camera_panel);

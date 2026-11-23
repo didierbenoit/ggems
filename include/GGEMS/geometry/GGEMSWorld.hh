@@ -143,6 +143,33 @@ public:
     GGEMSRotation3D rotation;
   };
 
+  /*!
+   * \brief Composed occurrence pose and absolute OBJ offsets for one upload.
+   */
+  struct PublishedPlacement {
+    /*!
+     * \brief Local origin and axes in World coordinates before FP32 packing.
+     */
+    Pose pose;
+
+    /*!
+     * \brief Mesh-local picometer offsets in original OBJ declaration order.
+     */
+    std::vector<Position3PM> component_translations;
+
+    /*!
+     * \brief Compares all stored placement values exactly across uploads.
+     * \param[in] other Placement of the same physical occurrence.
+     * \return True for identical translations and composed axes.
+     */
+    [[nodiscard]] auto operator==(PublishedPlacement const &other) const
+      -> bool;
+  };
+
+  /*! \brief Physical occurrence placements in insertion order, excluding World.
+   */
+  using PublishedGeometry = std::vector<PublishedPlacement>;
+
   /*! \brief Creates a World with no size, no Material and no volume. */
   GGEMSWorld() = default;
 
@@ -567,6 +594,16 @@ public:
   [[nodiscard]] auto GetVolumeCount() const noexcept -> std::size_t;
 
   /*!
+   * \brief Returns the frozen hierarchy link of a physical occurrence.
+   * \param[in] index Physical occurrence index below GetVolumeCount().
+   * \return Parent VolumeID, or zero for a direct World child.
+   */
+  [[nodiscard]] auto GetParentVolumeId(std::size_t index) const noexcept
+    -> std::uint32_t {
+    return volumes_[index].parent_volume_id;
+  }
+
+  /*!
    * \brief Returns the host-only authored repeater instance of an occurrence.
    *
    * Only roots from one physical expansion of an authored repeater share an ID.
@@ -655,6 +692,12 @@ public:
    * \return Global translation and rotation, including Sphere daughter frames.
    */
   [[nodiscard]] auto BuildVolumePose(std::size_t index) const noexcept -> Pose;
+
+  /*!
+   * \brief Copies the placements used to prepare a geometry upload.
+   * \return Composed occurrence poses and mesh offsets in physical order.
+   */
+  [[nodiscard]] auto BuildPublishedGeometry() const -> PublishedGeometry;
 
   /*!
    * \brief Packs geometry references and parent/child/sibling physical links.

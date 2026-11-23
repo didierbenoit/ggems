@@ -62,7 +62,7 @@ struct GGEMSParticleTracePoint {
  */
 struct GGEMSParticleTraceSegment {
   /*! \brief Execution run identifier shared by both captured endpoints. */
-  std::uint64_t run_id{0ULL};
+  std::uint32_t run_id{0ULL};
 
   /*! \brief Global root-primary identifier for this trace. */
   std::uint64_t global_primary_id{core::particles::k_invalid_id_u64};

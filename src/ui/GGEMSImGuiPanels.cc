@@ -21,8 +21,8 @@
 
 /*!
  * \file
- * \brief Presents device status, completed sources, and scene-category
- *   controls.
+ * \brief Presents device status, captured sources, selection, and camera
+ * details.
  *
  * \author Julien BERT <julien.bert@univ-brest.fr>
  * \author Didier BENOIT <didier.benoit@inserm.fr>
@@ -67,44 +67,8 @@
 
 namespace {
 
-/*! \brief Scene hierarchy categories shared with the workbench. */
-using SceneSelection = ggems::ui::detail::GGEMSWorkbenchState::SceneSelection;
-
-// =============================================================================
-// =============================================================================
-
-/*!
- * \brief Returns the display label for a scene category.
- *
- * \param[in] selection Selected scene hierarchy category.
- * \return Static label, or Unknown for an unrecognized value.
- */
-[[nodiscard]] auto GetSceneSelectionName(SceneSelection selection) noexcept
-  -> char const * {
-  switch (selection) {
-  case SceneSelection::None:
-    return "None";
-  case SceneSelection::World:
-    return "World";
-  case SceneSelection::Sources:
-    return "Sources";
-  case SceneSelection::Volumes:
-    return "Volumes";
-  case SceneSelection::Materials:
-    return "Materials";
-  case SceneSelection::Tracks:
-    return "Tracks";
-  }
-
-  return "Unknown";
-}
-
-// =============================================================================
-// =============================================================================
-
 /*!
  * \brief Displays one energy law with the compact source-panel summary.
- *
  * \param[in] energy_record Descriptor locating the law in the packed tables.
  * \param[in] energy_values Concatenated canonical energy tables in micro-eV.
  * \param[in] mono_energy_micro_eV Energy displayed by a monoenergetic law.
@@ -240,11 +204,9 @@ auto BuildEmissionGroupEntries(
 
 /*!
  * \brief Displays completed source records and trace-visibility controls.
- *
- * \param[in,out] workbench Per-source visibility and source presentation
- *   revision.
+ * \param[in,out] workbench Per-source trace visibility.
  * \param[in] source_run_snapshot Borrowed completed snapshot, or null when
- *   absent.
+ * absent.
  */
 auto BuildSourceEntries(
   ggems::ui::detail::GGEMSWorkbenchState &workbench,
@@ -254,7 +216,7 @@ auto BuildSourceEntries(
   namespace units = ggems::units;
 
   if (source_run_snapshot == nullptr) {
-    ImGui::TextDisabled("No completed GGEMSRun source snapshot submitted yet");
+    ImGui::TextDisabled("No completed Run captured yet");
     return;
   }
 
@@ -270,8 +232,6 @@ auto BuildSourceEntries(
 
   ggems::render::GGEMSParticleTraceVisibility &trace_visibility =
     workbench.trace_visibility;
-
-  ImGui::PushID(static_cast<int>(workbench.source_presentation_revision));
 
   for (std::size_t source_index = 0U; source_index < records.size();
        ++source_index) {
@@ -509,80 +469,6 @@ auto BuildSourceEntries(
 
     ImGui::PopID();
   }
-
-  ImGui::PopID();
-}
-
-// =============================================================================
-// =============================================================================
-
-/*!
- * \brief Builds one selectable scene category and its available contents.
- *
- * \param[in,out] workbench Selected category and trace presentation controls.
- * \param[in] source_run_snapshot Borrowed source snapshot used by the source
- *   category.
- * \param[in] geometry_scene Borrowed geometry used for loaded-state labels.
- * \param[in] label Category display label and ImGui identity.
- * \param[in] selection Category associated with this node.
- * \param[in] extra_flags Additional tree-node presentation flags.
- */
-auto BuildSceneNode(
-  ggems::ui::detail::GGEMSWorkbenchState &workbench,
-  ggems::core::sources::GGEMSSourceRunSnapshot const *source_run_snapshot,
-  ggems::render::GGEMSGeometryScene const *geometry_scene, char const *label,
-  SceneSelection selection, ImGuiTreeNodeFlags extra_flags = 0) -> void {
-  ImGuiTreeNodeFlags flags = ImGuiTreeNodeFlags_OpenOnArrow |
-                             ImGuiTreeNodeFlags_SpanAvailWidth | extra_flags;
-
-  if (workbench.selected_scene_item == selection) {
-    flags |= ImGuiTreeNodeFlags_Selected;
-  }
-
-  bool const opened = ImGui::TreeNodeEx(label, flags);
-
-  if (ImGui::IsItemClicked(ImGuiMouseButton_Left)) {
-    workbench.selected_scene_item = selection;
-  }
-
-  if (opened) {
-    switch (selection) {
-    case SceneSelection::World:
-      ImGui::TextUnformatted(geometry_scene != nullptr
-                               ? "World volume: loaded"
-                               : "World volume: not loaded yet");
-      break;
-    case SceneSelection::Sources:
-      BuildSourceEntries(workbench, source_run_snapshot);
-      break;
-    case SceneSelection::Volumes:
-      if (geometry_scene != nullptr) {
-        ImGui::Text("Physical volumes: %zu (wireframe)",
-                    geometry_scene->occurrences.size() - 1U);
-      } else {
-        ImGui::TextDisabled("No geometry volume loaded yet");
-      }
-      break;
-    case SceneSelection::Materials:
-      ImGui::TextDisabled("No material table loaded yet");
-      break;
-    case SceneSelection::Tracks: {
-      ImGui::TextDisabled(
-        "Particle traces can be submitted from observer records.");
-      ImGui::TextDisabled("Camera pan: middle mouse or arrow keys.");
-      ImGui::TextDisabled("Shift + arrows: faster, Ctrl + arrows: precise.");
-      bool show_particle_traces = workbench.trace_visibility.IsGlobalVisible();
-      if (ImGui::Checkbox("Show trajectories", &show_particle_traces)) {
-        workbench.trace_visibility.SetGlobalVisible(show_particle_traces);
-      }
-      break;
-    }
-    case SceneSelection::None:
-      break;
-    }
-
-    ImGui::TreePop();
-  }
 }
 
 } // namespace
@@ -663,35 +549,6 @@ auto BuildStatusPanel(bool &show_window,
 
 // -----------------------------------------------------------------------------
 
-auto BuildScenePanel(
-  bool &show_window, GGEMSWorkbenchState &workbench,
-  core::sources::GGEMSSourceRunSnapshot const *source_run_snapshot,
-  render::GGEMSGeometryScene const *geometry_scene) -> void {
-  ImGui::Begin(k_scene_window_name, &show_window);
-
-  ImGui::TextUnformatted("Scene hierarchy");
-  ImGui::Separator();
-
-  BuildSceneNode(workbench, source_run_snapshot, geometry_scene, "GGEMSWorld",
-                 SceneSelection::World, ImGuiTreeNodeFlags_DefaultOpen);
-
-  BuildSceneNode(workbench, source_run_snapshot, geometry_scene, "Sources",
-                 SceneSelection::Sources, ImGuiTreeNodeFlags_DefaultOpen);
-
-  BuildSceneNode(workbench, source_run_snapshot, geometry_scene, "Volumes",
-                 SceneSelection::Volumes, ImGuiTreeNodeFlags_DefaultOpen);
-
-  BuildSceneNode(workbench, source_run_snapshot, geometry_scene, "Materials",
-                 SceneSelection::Materials);
-
-  BuildSceneNode(workbench, source_run_snapshot, geometry_scene,
-                 "Tracks / Replay", SceneSelection::Tracks);
-
-  ImGui::End();
-}
-
-// -----------------------------------------------------------------------------
-
 auto BuildSourcePanel(
   bool &show_window, GGEMSWorkbenchState &workbench,
   core::sources::GGEMSSourceRunSnapshot const *source_run_snapshot) -> void {
@@ -705,53 +562,14 @@ auto BuildSourcePanel(
 
 // -----------------------------------------------------------------------------
 
-auto BuildInspectorPanel(bool &show_window,
-                         GGEMSWorkbenchState::SceneSelection selection)
-  -> void {
-  ImGui::Begin(k_inspector_window_name, &show_window);
-
+auto BuildInspectorPanel(GGEMSWorkbenchState &workbench,
+                         render::GGEMSGeometryScene const *scene) -> void {
+  ImGui::Begin(k_inspector_window_name, &workbench.show_inspector_panel);
   ImGui::TextUnformatted("Selection");
   ImGui::Separator();
 
-  if (selection == SceneSelection::None) {
-    ImGui::TextDisabled("No GGEMS object selected yet.");
-  } else {
-    ImGui::Text("Selected: %s", GetSceneSelectionName(selection));
-  }
-
-  ImGui::Spacing();
-
-  if (ImGui::CollapsingHeader("Transform", ImGuiTreeNodeFlags_DefaultOpen)) {
-    ImGui::TextUnformatted("Position: not available yet");
-    ImGui::TextUnformatted("Rotation: not available yet");
-    ImGui::TextUnformatted("Scale:    not available yet");
-  }
-
-  if (ImGui::CollapsingHeader("Geometry", ImGuiTreeNodeFlags_DefaultOpen)) {
-    switch (selection) {
-    case SceneSelection::World:
-      ImGui::TextUnformatted("Type: GGEMSWorld boundary");
-      ImGui::TextUnformatted("Bounds: not shown here");
-      break;
-    case SceneSelection::Volumes:
-      ImGui::TextUnformatted("Type: geometry collection");
-      ImGui::TextUnformatted("Bounds: not available yet");
-      break;
-    default:
-      ImGui::TextUnformatted("Type: not available yet");
-      ImGui::TextUnformatted("Bounds: not available yet");
-      break;
-    }
-  }
-
-  if (ImGui::CollapsingHeader("Material")) {
-    ImGui::TextUnformatted("Material: not available yet");
-    ImGui::TextUnformatted("Density:  not available yet");
-  }
-
-  if (ImGui::CollapsingHeader("Physics")) {
-    ImGui::TextUnformatted("Processes: not available yet");
-    ImGui::TextUnformatted("Cross sections: not available yet");
+  if (!BuildSelectedGeometryMetadata(workbench, scene)) {
+    ImGui::TextDisabled("Select a group, volume or OBJ object to inspect it.");
   }
 
   ImGui::End();

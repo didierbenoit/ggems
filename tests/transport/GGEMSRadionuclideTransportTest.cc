@@ -150,7 +150,7 @@ struct ActivityScenario {
 // =============================================================================
 
 [[nodiscard]] auto MakeRunConfig(ActivityScenario const &scenario,
-                                 std::uint64_t run_id,
+                                 std::uint32_t run_id,
                                  std::uint64_t projection_history_offset)
   -> TransportRunConfig {
   TransportRunConfig config{};
@@ -192,7 +192,7 @@ auto ExpectLogicalTransportCounters(TransportRunReport const &report,
 // =============================================================================
 
 auto ExpectCompleteActivityRecords(TransportRunReport const &report,
-                                   std::uint64_t run_id,
+                                   std::uint32_t run_id,
                                    std::uint64_t projection_history_offset,
                                    std::uint64_t primary_count,
                                    ggems::core::GGEMSTimeWindow time_window)
@@ -365,7 +365,7 @@ TEST_F(GGEMSRadionuclideTransportTest,
   auto const allocation_count_after_construction =
     GetContext().GetAllocationCountVRAM();
 
-  auto config = MakeRunConfig(scenario, 17ULL, k_projection_history_offset);
+  auto config = MakeRunConfig(scenario, 17U, k_projection_history_offset);
   auto const first_report = workload.Run(config);
   std::uint64_t const expected_record_count = primary_count * 2ULL;
   HostRandomStream time_reference{random, 0ULL};
@@ -391,7 +391,7 @@ TEST_F(GGEMSRadionuclideTransportTest,
   EXPECT_EQ(GetContext().GetAllocationCountVRAM(),
             allocation_count_after_construction);
 
-  config.run_id = 18ULL;
+  config.run_id = 18U;
   config.projection_history_offset = 10'000ULL;
   auto const continuation_report = workload.Run(config);
   auto const expected_continuation_times = BuildExpectedSourceTimes(
@@ -416,7 +416,7 @@ TEST_F(GGEMSRadionuclideTransportTest,
   EXPECT_EQ(GetContext().GetAllocationCountVRAM(),
             allocation_count_after_construction);
 
-  config.run_id = 19ULL;
+  config.run_id = 19U;
   config.projection_history_offset = 20'000ULL;
   config.total_primary_count = grown_primary_count;
   config.source_records = grown_snapshot.GetRecords();
@@ -465,8 +465,7 @@ TEST_F(GGEMSRadionuclideTransportTest,
                              k_observer_capacity,
                              k_launch_primary_count_limit};
 
-  auto const config =
-    MakeRunConfig(scenario, 19ULL, k_projection_history_offset);
+  auto const config = MakeRunConfig(scenario, 19U, k_projection_history_offset);
   auto const report = workload.Run(config);
   std::uint64_t const attempted_record_count = primary_count * 2ULL;
   std::uint64_t const expected_overflow =

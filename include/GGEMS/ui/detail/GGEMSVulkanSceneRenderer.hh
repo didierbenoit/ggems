@@ -195,14 +195,15 @@ public:
 
   /*!
    * \brief Retains immutable geometry and uploads procedural parameters and
-   * central-slice indices.
-   *
-   * The caller must finish GPU use of the previous geometry buffer first.
-   *
+   * central-slice indices. The caller must finish GPU use of the previous
+   * geometry buffer first.
    * \param[in] scene Prepared scene, or null to clear the displayed geometry.
+   * \param[in] same_topology True for another state of the displayed frozen
+   * World.
    */
   auto SetGeometryScene(
-    std::shared_ptr<ggems::render::GGEMSGeometryScene const> scene) -> void;
+    std::shared_ptr<ggems::render::GGEMSGeometryScene const> scene,
+    bool same_topology = false) -> void;
 
   /*!
    * \brief Replaces and uploads source-grouped diagnostic trace geometry.

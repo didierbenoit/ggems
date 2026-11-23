@@ -28,6 +28,7 @@
  */
 
 #include <cstddef>
+#include <cstdint>
 #include <type_traits>
 
 #include <gtest/gtest.h>
@@ -90,6 +91,8 @@ TEST(GGEMSObserverRecord, RecordIsKernelFriendly) {
   EXPECT_EQ(sizeof(ObserverRecord), 136U);
   EXPECT_EQ(alignof(ObserverRecord), 8U);
 
+  EXPECT_TRUE(
+    (std::is_same_v<decltype(ObserverRecord::run_id), std::uint32_t>));
   EXPECT_EQ(offsetof(ObserverRecord, run_id), 0U);
   EXPECT_EQ(offsetof(ObserverRecord, global_primary_id), 8U);
   EXPECT_EQ(offsetof(ObserverRecord, source_local_primary_id), 16U);
@@ -125,7 +128,7 @@ TEST(GGEMSObserverRecord, RecordIsKernelFriendly) {
 TEST(GGEMSObserverRecord, DefaultRecordIsEmptyAndInactive) {
   ggems::core::observer::GGEMSObserverRecord record{};
 
-  EXPECT_EQ(record.run_id, 0ULL);
+  EXPECT_EQ(record.run_id, 0U);
   EXPECT_EQ(record.position_valid, 1U);
   EXPECT_EQ(record.global_primary_id, ggems::core::particles::k_invalid_id_u64);
   EXPECT_EQ(record.source_local_primary_id,

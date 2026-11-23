@@ -58,7 +58,7 @@ using ggems::core::particles::ToKernelParticleType;
 // =============================================================================
 
 [[nodiscard]] auto MakeRecord(
-  std::uint64_t run_id, std::uint64_t primary_id, std::uint64_t track_id,
+  std::uint32_t run_id, std::uint64_t primary_id, std::uint64_t track_id,
   std::uint64_t time_ps, GGEMSObserverRecordKind kind,
   GGEMSParticleType particle_type, std::int64_t x_pm, std::int64_t y_pm,
   std::int64_t z_pm, std::uint32_t source_index = 0U,
@@ -142,7 +142,7 @@ TEST(GGEMSParticleTrace, EmptyRecordsProduceNoSegment) {
 // A single point has no physical segment to draw.
 TEST(GGEMSParticleTrace, SingleRecordProducesNoSegment) {
   std::vector<GGEMSObserverRecord> records{
-    MakeRecord(0ULL, 7ULL, 42ULL, 0ULL, GGEMSObserverRecordKind::Source,
+    MakeRecord(0U, 7ULL, 42ULL, 0ULL, GGEMSObserverRecordKind::Source,
                GGEMSParticleType::Gamma, 0LL, 0LL, 0LL),
   };
 
@@ -156,11 +156,11 @@ TEST(GGEMSParticleTrace, SingleRecordProducesNoSegment) {
 // meter endpoints.
 TEST(GGEMSParticleTrace, ConsecutiveRecordsInSameTrackProduceSegments) {
   std::vector<GGEMSObserverRecord> records{
-    MakeRecord(0ULL, 7ULL, 42ULL, 0ULL, GGEMSObserverRecordKind::Source,
+    MakeRecord(0U, 7ULL, 42ULL, 0ULL, GGEMSObserverRecordKind::Source,
                GGEMSParticleType::Gamma, 0LL, 0LL, 0LL, 4U, 2ULL),
-    MakeRecord(0ULL, 7ULL, 42ULL, 10ULL, GGEMSObserverRecordKind::Step,
+    MakeRecord(0U, 7ULL, 42ULL, 10ULL, GGEMSObserverRecordKind::Step,
                GGEMSParticleType::Gamma, 0LL, 0LL, 100'000'000'000LL, 4U, 2ULL),
-    MakeRecord(0ULL, 7ULL, 42ULL, 20ULL, GGEMSObserverRecordKind::Step,
+    MakeRecord(0U, 7ULL, 42ULL, 20ULL, GGEMSObserverRecordKind::Step,
                GGEMSParticleType::Gamma, 0LL, 0LL, 200'000'000'000LL, 4U, 2ULL),
   };
 
@@ -169,7 +169,7 @@ TEST(GGEMSParticleTrace, ConsecutiveRecordsInSameTrackProduceSegments) {
 
   ASSERT_EQ(segments.size(), 2U);
 
-  EXPECT_EQ(segments[0].run_id, 0ULL);
+  EXPECT_EQ(segments[0].run_id, 0U);
   EXPECT_EQ(segments[0].global_primary_id, 7ULL);
   EXPECT_EQ(segments[0].source_index, 4U);
   EXPECT_EQ(segments[0].source_local_primary_id, 2ULL);
@@ -195,9 +195,9 @@ TEST(GGEMSParticleTrace, PreservesFiniteGlobalPrimaryIdentityAboveUint32) {
   constexpr std::uint64_t primary_id{4'294'967'337ULL};
   std::array<GGEMSObserverRecord, 3U> records{
     GGEMSObserverRecord{},
-    MakeRecord(0ULL, primary_id, 0ULL, 0ULL, GGEMSObserverRecordKind::Source,
+    MakeRecord(0U, primary_id, 0ULL, 0ULL, GGEMSObserverRecordKind::Source,
                GGEMSParticleType::Gamma, 0LL, 0LL, 0LL),
-    MakeRecord(0ULL, primary_id, 0ULL, 1ULL, GGEMSObserverRecordKind::Terminal,
+    MakeRecord(0U, primary_id, 0ULL, 1ULL, GGEMSObserverRecordKind::Terminal,
                GGEMSParticleType::Gamma, 1'000'000'000'000LL, 0LL, 0LL),
   };
   records[1U].global_particle_id = primary_id;
@@ -217,15 +217,15 @@ TEST(GGEMSParticleTrace, PreservesFiniteGlobalPrimaryIdentityAboveUint32) {
 // fictitious connection.
 TEST(GGEMSParticleTrace, UnrepresentablePositionBreaksConnectivity) {
   std::array<GGEMSObserverRecord, 5U> records{
-    MakeRecord(0ULL, 1ULL, 0ULL, 0ULL, GGEMSObserverRecordKind::Source,
+    MakeRecord(0U, 1ULL, 0ULL, 0ULL, GGEMSObserverRecordKind::Source,
                GGEMSParticleType::Gamma, 1'000'000'000'000LL, 0LL, 0LL),
-    MakeRecord(0ULL, 1ULL, 0ULL, 1ULL, GGEMSObserverRecordKind::Step,
+    MakeRecord(0U, 1ULL, 0ULL, 1ULL, GGEMSObserverRecordKind::Step,
                GGEMSParticleType::Gamma, 2'000'000'000'000LL, 0LL, 0LL),
-    MakeRecord(0ULL, 1ULL, 0ULL, 2ULL, GGEMSObserverRecordKind::Step,
+    MakeRecord(0U, 1ULL, 0ULL, 2ULL, GGEMSObserverRecordKind::Step,
                GGEMSParticleType::Gamma, 0LL, 0LL, 0LL),
-    MakeRecord(0ULL, 1ULL, 0ULL, 3ULL, GGEMSObserverRecordKind::Step,
+    MakeRecord(0U, 1ULL, 0ULL, 3ULL, GGEMSObserverRecordKind::Step,
                GGEMSParticleType::Gamma, 3'000'000'000'000LL, 0LL, 0LL),
-    MakeRecord(0ULL, 1ULL, 0ULL, 4ULL, GGEMSObserverRecordKind::Terminal,
+    MakeRecord(0U, 1ULL, 0ULL, 4ULL, GGEMSObserverRecordKind::Terminal,
                GGEMSParticleType::Gamma, 4'000'000'000'000LL, 0LL, 0LL),
   };
   records[2U].position_valid = 0U;
@@ -244,9 +244,9 @@ TEST(GGEMSParticleTrace, UnrepresentablePositionBreaksConnectivity) {
 // path.
 TEST(GGEMSParticleTrace, RecordsAreSortedBeforeSegmentConstruction) {
   std::vector<GGEMSObserverRecord> records{
-    MakeRecord(0ULL, 3ULL, 9ULL, 20ULL, GGEMSObserverRecordKind::Step,
+    MakeRecord(0U, 3ULL, 9ULL, 20ULL, GGEMSObserverRecordKind::Step,
                GGEMSParticleType::Electron, 100'000'000'000LL, 0LL, 0LL),
-    MakeRecord(0ULL, 3ULL, 9ULL, 0ULL, GGEMSObserverRecordKind::SecondaryStep,
+    MakeRecord(0U, 3ULL, 9ULL, 0ULL, GGEMSObserverRecordKind::SecondaryStep,
                GGEMSParticleType::Electron, 0LL, 0LL, 0LL),
   };
 
@@ -267,14 +267,14 @@ TEST(GGEMSParticleTrace, RecordsAreSortedBeforeSegmentConstruction) {
 // ancestry metadata.
 TEST(GGEMSParticleTrace, DifferentTrackAreNotConnectedTogether) {
   std::vector<GGEMSObserverRecord> records{
-    MakeRecord(0ULL, 1ULL, 10ULL, 0ULL, GGEMSObserverRecordKind::Source,
+    MakeRecord(0U, 1ULL, 10ULL, 0ULL, GGEMSObserverRecordKind::Source,
                GGEMSParticleType::Gamma, 0LL, 0LL, 0LL),
-    MakeRecord(0ULL, 1ULL, 10ULL, 10ULL, GGEMSObserverRecordKind::Step,
+    MakeRecord(0U, 1ULL, 10ULL, 10ULL, GGEMSObserverRecordKind::Step,
                GGEMSParticleType::Gamma, 0LL, 0LL, 100'000'000'000LL),
-    MakeRecord(0ULL, 1ULL, 11ULL, 15ULL, GGEMSObserverRecordKind::SecondaryStep,
+    MakeRecord(0U, 1ULL, 11ULL, 15ULL, GGEMSObserverRecordKind::SecondaryStep,
                GGEMSParticleType::Electron, 0LL, 0LL, 100'000'000'000LL, 0U,
                0ULL, 10ULL),
-    MakeRecord(0ULL, 1ULL, 11ULL, 25ULL, GGEMSObserverRecordKind::Step,
+    MakeRecord(0U, 1ULL, 11ULL, 25ULL, GGEMSObserverRecordKind::Step,
                GGEMSParticleType::Electron, 50'000'000'000LL, 0LL,
                125'000'000'000LL, 0U, 0ULL, 10ULL),
   };
@@ -296,13 +296,13 @@ TEST(GGEMSParticleTrace, DifferentTrackAreNotConnectedTogether) {
 // Reused local IDs in sequential runs must not join unrelated paths.
 TEST(GGEMSParticleTrace, RepeatedLocalIdentifiersAcrossRunsRemainSeparate) {
   std::vector<GGEMSObserverRecord> records{
-    MakeRecord(3ULL, 12ULL, 99ULL, 0ULL, GGEMSObserverRecordKind::Source,
+    MakeRecord(3U, 12ULL, 99ULL, 0ULL, GGEMSObserverRecordKind::Source,
                GGEMSParticleType::Gamma, 0LL, 0LL, 0LL, 2U, 5ULL),
-    MakeRecord(3ULL, 12ULL, 99ULL, 10ULL, GGEMSObserverRecordKind::Step,
+    MakeRecord(3U, 12ULL, 99ULL, 10ULL, GGEMSObserverRecordKind::Step,
                GGEMSParticleType::Gamma, 100'000'000'000LL, 0LL, 0LL, 2U, 5ULL),
-    MakeRecord(4ULL, 12ULL, 99ULL, 0ULL, GGEMSObserverRecordKind::Source,
+    MakeRecord(4U, 12ULL, 99ULL, 0ULL, GGEMSObserverRecordKind::Source,
                GGEMSParticleType::Gamma, 200'000'000'000LL, 0LL, 0LL, 2U, 5ULL),
-    MakeRecord(4ULL, 12ULL, 99ULL, 10ULL, GGEMSObserverRecordKind::Step,
+    MakeRecord(4U, 12ULL, 99ULL, 10ULL, GGEMSObserverRecordKind::Step,
                GGEMSParticleType::Gamma, 300'000'000'000LL, 0LL, 0LL, 2U, 5ULL),
   };
 
@@ -311,12 +311,12 @@ TEST(GGEMSParticleTrace, RepeatedLocalIdentifiersAcrossRunsRemainSeparate) {
 
   ASSERT_EQ(segments.size(), 2U);
 
-  EXPECT_EQ(segments[0].run_id, 3ULL);
+  EXPECT_EQ(segments[0].run_id, 3U);
   EXPECT_EQ(segments[0].global_primary_id, 12ULL);
   EXPECT_FLOAT_EQ(segments[0].begin.x_m, 0.0F);
   EXPECT_FLOAT_EQ(segments[0].end.x_m, 0.1F);
 
-  EXPECT_EQ(segments[1].run_id, 4ULL);
+  EXPECT_EQ(segments[1].run_id, 4U);
   EXPECT_EQ(segments[1].global_primary_id, 12ULL);
   EXPECT_FLOAT_EQ(segments[1].begin.x_m, 0.2F);
   EXPECT_FLOAT_EQ(segments[1].end.x_m, 0.3F);
@@ -330,9 +330,9 @@ TEST(GGEMSParticleTrace, RepeatedLocalIdentifiersAcrossRunsRemainSeparate) {
 TEST(GGEMSParticleTrace,
      DifferentGlobalPrimaryIdentifiersAreNotConnectedWhenLocalFieldsMatch) {
   std::vector<GGEMSObserverRecord> records{
-    MakeRecord(3ULL, 12ULL, 99ULL, 0ULL, GGEMSObserverRecordKind::Source,
+    MakeRecord(3U, 12ULL, 99ULL, 0ULL, GGEMSObserverRecordKind::Source,
                GGEMSParticleType::Gamma, 0LL, 0LL, 0LL, 2U, 5ULL),
-    MakeRecord(3ULL, 13ULL, 99ULL, 10ULL, GGEMSObserverRecordKind::Step,
+    MakeRecord(3U, 13ULL, 99ULL, 10ULL, GGEMSObserverRecordKind::Step,
                GGEMSParticleType::Gamma, 100'000'000'000LL, 0LL, 0LL, 2U, 5ULL),
   };
 
@@ -346,9 +346,9 @@ TEST(GGEMSParticleTrace,
 // cross-source connections.
 TEST(GGEMSParticleTrace, DifferentSourceProvenanceIsNotConnected) {
   std::vector<GGEMSObserverRecord> different_source_index{
-    MakeRecord(0ULL, 7ULL, 42ULL, 0ULL, GGEMSObserverRecordKind::Source,
+    MakeRecord(0U, 7ULL, 42ULL, 0ULL, GGEMSObserverRecordKind::Source,
                GGEMSParticleType::Gamma, 0LL, 0LL, 0LL, 0U, 4ULL),
-    MakeRecord(0ULL, 7ULL, 42ULL, 10ULL, GGEMSObserverRecordKind::Step,
+    MakeRecord(0U, 7ULL, 42ULL, 10ULL, GGEMSObserverRecordKind::Step,
                GGEMSParticleType::Gamma, 0LL, 0LL, 100'000'000'000LL, 2U, 4ULL),
   };
 
@@ -356,9 +356,9 @@ TEST(GGEMSParticleTrace, DifferentSourceProvenanceIsNotConnected) {
     ggems::render::BuildParticleTraceSegments(different_source_index).empty());
 
   std::vector<GGEMSObserverRecord> different_source_local_primary_id{
-    MakeRecord(0ULL, 7ULL, 42ULL, 0ULL, GGEMSObserverRecordKind::Source,
+    MakeRecord(0U, 7ULL, 42ULL, 0ULL, GGEMSObserverRecordKind::Source,
                GGEMSParticleType::Gamma, 0LL, 0LL, 0LL, 2U, 0ULL),
-    MakeRecord(0ULL, 7ULL, 42ULL, 10ULL, GGEMSObserverRecordKind::Step,
+    MakeRecord(0U, 7ULL, 42ULL, 10ULL, GGEMSObserverRecordKind::Step,
                GGEMSParticleType::Gamma, 0LL, 0LL, 100'000'000'000LL, 2U, 1ULL),
   };
 
@@ -374,11 +374,11 @@ TEST(GGEMSParticleTrace, DifferentSourceProvenanceIsNotConnected) {
 // segment.
 TEST(GGEMSParticleTrace, ZeroLengthTerminalRecordDoesNotCreateSegment) {
   std::vector<GGEMSObserverRecord> records{
-    MakeRecord(0ULL, 2ULL, 20ULL, 0ULL, GGEMSObserverRecordKind::Source,
+    MakeRecord(0U, 2ULL, 20ULL, 0ULL, GGEMSObserverRecordKind::Source,
                GGEMSParticleType::Gamma, 0LL, 0LL, 0LL),
-    MakeRecord(0ULL, 2ULL, 20ULL, 10ULL, GGEMSObserverRecordKind::Step,
+    MakeRecord(0U, 2ULL, 20ULL, 10ULL, GGEMSObserverRecordKind::Step,
                GGEMSParticleType::Gamma, 0LL, 0LL, 100'000'000'000LL),
-    MakeRecord(0ULL, 2ULL, 20ULL, 10ULL, GGEMSObserverRecordKind::Terminal,
+    MakeRecord(0U, 2ULL, 20ULL, 10ULL, GGEMSObserverRecordKind::Terminal,
                GGEMSParticleType::Gamma, 0LL, 0LL, 100'000'000'000LL),
   };
 
@@ -624,7 +624,7 @@ TEST(GGEMSParticleTrace,
 
   for (std::size_t index = 0U; index < k_begin_pm.size(); ++index) {
     auto terminal =
-      MakeRecord(3ULL, static_cast<std::uint64_t>(index), 0ULL, 0ULL,
+      MakeRecord(3U, static_cast<std::uint64_t>(index), 0ULL, 0ULL,
                  GGEMSObserverRecordKind::Terminal, GGEMSParticleType::Aionino,
                  k_end_pm[index][0U], k_end_pm[index][1U], k_end_pm[index][2U],
                  static_cast<std::uint32_t>(index));
@@ -632,7 +632,7 @@ TEST(GGEMSParticleTrace,
     terminal.global_particle_id = static_cast<std::uint64_t>(index);
 
     auto source =
-      MakeRecord(3ULL, static_cast<std::uint64_t>(index), 0ULL, 0ULL,
+      MakeRecord(3U, static_cast<std::uint64_t>(index), 0ULL, 0ULL,
                  GGEMSObserverRecordKind::Source, GGEMSParticleType::Aionino,
                  k_begin_pm[index][0U], k_begin_pm[index][1U],
                  k_begin_pm[index][2U], static_cast<std::uint32_t>(index));
@@ -703,16 +703,16 @@ TEST(GGEMSParticleTrace,
 TEST(GGEMSParticleTrace,
      SeparatesInterleavedParticlesWithDifferentGlobalParticleIds) {
   auto source_a =
-    MakeRecord(5ULL, 7ULL, 0ULL, 0ULL, GGEMSObserverRecordKind::Source,
+    MakeRecord(5U, 7ULL, 0ULL, 0ULL, GGEMSObserverRecordKind::Source,
                GGEMSParticleType::Gamma, 0LL, 0LL, 0LL, 2U, 3ULL);
   auto terminal_a =
-    MakeRecord(5ULL, 7ULL, 0ULL, 1ULL, GGEMSObserverRecordKind::Terminal,
+    MakeRecord(5U, 7ULL, 0ULL, 1ULL, GGEMSObserverRecordKind::Terminal,
                GGEMSParticleType::Gamma, 100LL, 0LL, 0LL, 2U, 3ULL);
   auto source_b =
-    MakeRecord(5ULL, 7ULL, 0ULL, 0ULL, GGEMSObserverRecordKind::Source,
+    MakeRecord(5U, 7ULL, 0ULL, 0ULL, GGEMSObserverRecordKind::Source,
                GGEMSParticleType::Gamma, 0LL, 100LL, 0LL, 2U, 3ULL);
   auto terminal_b =
-    MakeRecord(5ULL, 7ULL, 0ULL, 1ULL, GGEMSObserverRecordKind::Terminal,
+    MakeRecord(5U, 7ULL, 0ULL, 1ULL, GGEMSObserverRecordKind::Terminal,
                GGEMSParticleType::Gamma, 0LL, 200LL, 0LL, 2U, 3ULL);
 
   source_a.global_particle_id = 100ULL;

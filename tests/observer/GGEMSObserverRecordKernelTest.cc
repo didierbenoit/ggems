@@ -63,7 +63,7 @@ struct ObserverConfigAlignmentProbe {
   ObserverConfigRecord config;
 };
 
-constexpr std::size_t k_layout_value_count{32U};
+constexpr std::size_t k_layout_value_count{33U};
 constexpr std::size_t k_record_count{2U};
 constexpr std::size_t k_config_count{2U};
 
@@ -178,7 +178,8 @@ TEST_F(GGEMSObserverRecordKernelTest, HostAndKernelLayoutsMatch) {
        offsetof(ObserverConfigRecord, capture_source_local_primary_id)),
      static_cast<std::uint64_t>(sizeof(ObserverConfigRecord)),
      static_cast<std::uint64_t>(offsetof(ObserverConfigAlignmentProbe, config)),
-     static_cast<std::uint64_t>(offsetof(ObserverRecord, position_valid))}};
+     static_cast<std::uint64_t>(offsetof(ObserverRecord, position_valid)),
+     sizeof(ObserverRecord::run_id)}};
 
   layout_buffer.Map(CL_MAP_READ);
 
