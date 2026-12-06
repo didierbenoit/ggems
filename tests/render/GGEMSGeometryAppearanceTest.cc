@@ -28,6 +28,7 @@
  */
 
 #include <initializer_list>
+#include <cstdint>
 
 #include <gtest/gtest.h>
 
@@ -82,11 +83,43 @@ TEST(GGEMSGeometryAppearance,
   EXPECT_EQ(mother_appearance.mode_override, Mode::None);
 }
 
-TEST(GGEMSGeometryAppearance, WholeVoxelModeRetainsHiddenAndWireMappings) {
-  for (auto const mapping : {Mode::None, Mode::Wireframe, Mode::Solid}) {
-    EXPECT_EQ(ResolveVoxelDisplayMode(Mode::None, mapping), Mode::None);
-    EXPECT_EQ(ResolveVoxelDisplayMode(Mode::Wireframe, mapping),
-              mapping == Mode::None ? Mode::None : Mode::Wireframe);
-    EXPECT_EQ(ResolveVoxelDisplayMode(Mode::Solid, mapping), mapping);
+TEST(GGEMSGeometryAppearance, MeshSummaryCountsOnlyItsDrawableRanges) {
+  GGEMSGeometryScene scene{};
+  scene.occurrences.resize(2U);
+  auto &volume = scene.occurrences.back();
+  volume.volume_id = 1U;
+  volume.controlling_groups = {0U};
+  auto &mesh = volume.indexed_mesh.emplace();
+  scene.groups.resize(1U);
+  scene.groups.front().members = {volume.volume_id};
+  GGEMSGeometryAppearanceState state;
+  state.Reset(scene);
+  EXPECT_FALSE(state.GetOccurrenceSummary(volume.volume_id));
+  EXPECT_FALSE(state.GetGroupMode(0U));
+
+  mesh.has_objects = true;
+  mesh.ranges.resize(2U);
+  for (std::uint32_t i = 0U; i < mesh.ranges.size(); ++i) {
+    mesh.ranges[i].first_triangle = i;
+    mesh.ranges[i].triangle_count = 1U;
+    mesh.ranges[i].object_index = i;
   }
+  state.Reset(scene);
+  EXPECT_EQ(state.GetGroupMode(0U), Mode::Solid);
+  for (auto const collective : {Mode::Wireframe, Mode::None}) {
+    state.SetGroupMode(scene, 0U, collective);
+    EXPECT_EQ(state.GetGroupMode(0U), collective);
+    EXPECT_EQ(state.GetChildMode(volume.volume_id, 0U), collective);
+    EXPECT_EQ(state.GetChildMode(volume.volume_id, 1U), collective);
+    state.SetChildMode(scene, volume.volume_id, 0U, Mode::Solid);
+    EXPECT_EQ(state.GetChildMode(volume.volume_id, 0U), Mode::Solid);
+    EXPECT_EQ(state.GetChildMode(volume.volume_id, 1U), collective);
+    EXPECT_FALSE(state.GetGroupMode(0U));
+    EXPECT_FALSE(state.GetOccurrenceSummary(volume.volume_id));
+  }
+  state.SetChildMode(scene, volume.volume_id, 1U, Mode::Solid);
+  EXPECT_EQ(state.GetGroupMode(0U), Mode::Solid);
+  EXPECT_EQ(state.GetOccurrenceSummary(volume.volume_id), Mode::Solid);
+  state.SetGroupMode(scene, 0U, Mode::Solid);
+  EXPECT_EQ(state.GetGroupMode(0U), Mode::Solid);
 }

@@ -120,9 +120,8 @@ public:
   /*!
    * \brief Records visible occurrences using the same triangles in both modes.
    * Voxelized occurrences batch their three central planes by mapping identity
-   * and color, using current viewer modes. Occurrence None hides all cells;
-   * Wireframe draws surviving cells as edges; Solid preserves their mapped
-   * Solid/Wireframe modes. Named mesh ranges follow the same rules.
+   * and color. Each mapping and mesh range uses its current display mode
+   * in both the opaque and selection passes.
    * No commands are recorded when no scene is retained. The caller has already
    * set the dynamic viewport and scissor. Record opaque occurrences first,
    * then depth-writing scene contents, then the selection before overlays in
@@ -203,7 +202,6 @@ private:
   auto
   DrawOccurrence(vk::raii::CommandBuffer const &command_buffer,
                  render::GGEMSGeometryOccurrence const &occurrence,
-                 render::GGEMSGeometryDisplayMode mode,
                  std::uint32_t first_range,
                  std::optional<std::uint32_t> component, bool selected_only,
                  render::GGEMSGeometryAppearanceState const &appearance,

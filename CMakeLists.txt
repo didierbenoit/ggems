@@ -41,22 +41,21 @@ set(GGEMS_SUPPORTED_BUILD_TYPES Debug Release)
 
 if(CMAKE_CONFIGURATION_TYPES)
   # Multi-configuration generators such as Visual Studio or Ninja Multi-Config
-  set(CMAKE_CONFIGURATION_TYPES
-      "${GGEMS_SUPPORTED_BUILD_TYPES}"
+  set(CMAKE_CONFIGURATION_TYPES "${GGEMS_SUPPORTED_BUILD_TYPES}"
       CACHE STRING "GGEMS build configurations" FORCE)
 else()
   # Single-configuration generators such as Ninja and Unix Makefiles
   if(NOT CMAKE_BUILD_TYPE)
-    set(CMAKE_BUILD_TYPE
-        Debug
-        CACHE STRING "GGEMS build configuration" FORCE)
+    set(CMAKE_BUILD_TYPE Debug CACHE STRING "GGEMS build configuration" FORCE)
   endif()
 
   set_property(CACHE CMAKE_BUILD_TYPE PROPERTY STRINGS Debug Release)
 
   if(NOT CMAKE_BUILD_TYPE IN_LIST GGEMS_SUPPORTED_BUILD_TYPES)
-    message(FATAL_ERROR "Unsupported GGEMS build type '${CMAKE_BUILD_TYPE}'."
-                        "Expected Debug or Release.")
+    message(
+      FATAL_ERROR
+        "Unsupported GGEMS build type '${CMAKE_BUILD_TYPE}'."
+        "Expected Debug or Release.")
   endif()
 endif()
 
@@ -81,12 +80,12 @@ option(GGEMS_WITH_IMGUI "Enable ImGui / Vulkan interface" OFF)
 
 # ------------------------------------------------------------------------------
 # Dependencies
-set(OPENCL_HPP_INCLUDE_DIR
-    "${PROJECT_SOURCE_DIR}/external/OpenCL-CLHPP/include")
+set(OPENCL_HPP_INCLUDE_DIR "${PROJECT_SOURCE_DIR}/external/OpenCL-CLHPP/include"
+)
 
 if(APPLE)
-  set(OPENCL_HEADERS_INCLUDE_DIR
-      "${PROJECT_SOURCE_DIR}/external/OpenCL-Headers")
+  set(OPENCL_HEADERS_INCLUDE_DIR "${PROJECT_SOURCE_DIR}/external/OpenCL-Headers"
+  )
   set(OPENCL_APPLE_COMPAT_INCLUDE_DIR
       "${PROJECT_SOURCE_DIR}/cmake/apple_opencl_compat")
 
@@ -101,8 +100,9 @@ if(APPLE)
   add_library(OpenCL::OpenCL INTERFACE IMPORTED)
   set_target_properties(
     OpenCL::OpenCL
-    PROPERTIES INTERFACE_LINK_LIBRARIES "${OpenCL_LIBRARY}"
-               INTERFACE_INCLUDE_DIRECTORIES "${OPENCL_HEADERS_INCLUDE_DIR}")
+    PROPERTIES
+      INTERFACE_LINK_LIBRARIES "${OpenCL_LIBRARY}" INTERFACE_INCLUDE_DIRECTORIES
+      "${OPENCL_HEADERS_INCLUDE_DIR}")
 else()
   find_package(OpenCL REQUIRED)
 endif()
@@ -131,19 +131,22 @@ add_library(GGEMS::Core ALIAS ggems_core)
 
 target_compile_features(ggems_core PUBLIC cxx_std_23)
 
-target_include_directories(ggems_core PUBLIC ${PROJECT_SOURCE_DIR}/include
-                                             ${OPENCL_HPP_INCLUDE_DIR})
+target_include_directories(
+  ggems_core
+  PUBLIC ${PROJECT_SOURCE_DIR}/include ${OPENCL_HPP_INCLUDE_DIR})
 
 if(APPLE)
   target_include_directories(
-    ggems_core BEFORE PUBLIC ${OPENCL_APPLE_COMPAT_INCLUDE_DIR}
-                             ${OPENCL_HEADERS_INCLUDE_DIR})
+    ggems_core
+    BEFORE
+    PUBLIC ${OPENCL_APPLE_COMPAT_INCLUDE_DIR} ${OPENCL_HEADERS_INCLUDE_DIR})
 endif()
 
 target_compile_definitions(
   ggems_core
-  PUBLIC "$<$<CONFIG:Debug>:GGEMS_DEBUG_MODE>"
-         "$<$<CONFIG:Release>:GGEMS_RELEASE_MODE>"
+  PUBLIC
+    "$<$<CONFIG:Debug>:GGEMS_DEBUG_MODE>"
+    "$<$<CONFIG:Release>:GGEMS_RELEASE_MODE>"
   PRIVATE "GGEMS_KERNEL_ROOT=\"${PROJECT_SOURCE_DIR}/kernels\"")
 
 target_link_libraries(

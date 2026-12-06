@@ -157,6 +157,29 @@ auto BeginTreeRow(bool leaf, bool default_open = false) -> bool {
 }
 
 /*!
+ * \brief Submits the visible part of a fixed-height sequence of table rows.
+ * \param[in] count Total number of rows.
+ * \param[in] draw_row Draws the row at the supplied position.
+ */
+auto DrawClippedRows(std::size_t count, auto draw_row) -> void {
+  float const height =
+    ImGui::GetFrameHeight() + (2.0F * ImGui::GetStyle().CellPadding.y);
+  // ImGui reserves INT_MAX for a list of unknown length.
+  constexpr std::size_t maximum = std::numeric_limits<int>::max() - 1;
+  for (std::size_t first = 0; first < count;) {
+    auto const length = std::min(count - first, maximum);
+    ImGuiListClipper clipper;
+    clipper.Begin(static_cast<int>(length), height);
+    while (clipper.Step()) {
+      for (int row = clipper.DisplayStart; row < clipper.DisplayEnd; ++row) {
+        draw_row(first + static_cast<std::size_t>(row));
+      }
+    }
+    first += length;
+  }
+}
+
+/*!
  * \brief Borrows one snapshot and its presentation state for the current tree.
  *
  * Membership and mixed-state counts are prepared outside the frame path.
@@ -201,15 +224,14 @@ struct VolumeTree {
    */
   auto Objects(ggems::render::GGEMSGeometryOccurrence const &occurrence)
     -> void {
+    auto &appearance = workbench.geometry_appearance;
     auto const &mesh = *occurrence.indexed_mesh;
     auto const &objects = scene.mesh_assets[mesh.asset_index]->components;
+    auto const ranges = appearance.GetObjectRanges(occurrence.volume_id);
 
-    for (std::uint32_t index = 0; index < mesh.ranges.size(); ++index) {
+    DrawClippedRows(ranges.size(), [&](std::size_t row) -> void {
+      auto const index = ranges[row];
       auto const &range = mesh.ranges[index];
-
-      if (!range.object_index) {
-        continue;
-      }
 
       ImGui::PushID(static_cast<int>(index));
       ImGui::TableNextRow();
@@ -231,15 +253,13 @@ struct VolumeTree {
 
       ImGui::Text("%s [%u]", objects[*range.object_index].name.c_str(),
                   *range.object_index);
-      auto &appearance = workbench.geometry_appearance;
-
       if (auto const mode = BuildModeButtons(
             appearance.GetChildMode(occurrence.volume_id, index))) {
-        appearance.SetChildMode(occurrence.volume_id, index, *mode);
+        appearance.SetChildMode(scene, occurrence.volume_id, index, *mode);
       }
 
       ImGui::PopID();
-    }
+    });
   }
 
   /*!
@@ -251,7 +271,8 @@ struct VolumeTree {
     auto const &mappings = scene.occurrences[volume_id].voxel_slices->mappings;
     ImGui::PushID("##mappings");
 
-    for (std::uint32_t index = 0U; index < mappings.size(); ++index) {
+    DrawClippedRows(mappings.size(), [&](std::size_t row) -> void {
+      auto const index = static_cast<std::uint32_t>(row);
       auto const &mapping = mappings[index];
 
       ImGui::PushID(static_cast<int>(index));
@@ -271,11 +292,11 @@ struct VolumeTree {
 
       if (auto const mode = BuildModeButtons(
             appearance.GetVoxelMappingMode(volume_id, index))) {
-        appearance.SetVoxelMappingMode(volume_id, index, *mode);
+        appearance.SetVoxelMappingMode(scene, volume_id, index, *mode);
       }
 
       ImGui::PopID();
-    }
+    });
 
     ImGui::PopID();
   }
@@ -298,9 +319,16 @@ struct VolumeTree {
     bool const leaf = !children || (occurrence.children.empty() &&
                                     !occurrence.voxel_slices && !objects);
     bool const opened = BeginTreeRow(leaf, volume_id == 0U && children);
+    auto &appearance = workbench.geometry_appearance;
+    bool const owns_controls =
+      controls && (!occurrence.named_group ||
+                   scene.groups[*occurrence.named_group].members.size() != 1U);
+    auto const mode = appearance.GetOccurrenceSummary(volume_id);
     auto const label =
-      volume_id == 0U ? occurrence.shape_name
-                      : std::format("{} #{}", occurrence.shape_name, volume_id);
+      volume_id == 0U
+        ? occurrence.shape_name
+        : std::format("{} #{}{}###selection", occurrence.shape_name, volume_id,
+                      owns_controls && !mode ? " Mixed" : "");
 
     ImGui::Selectable(label.c_str(),
                       workbench.selected_volume_id == volume_id &&
@@ -309,11 +337,9 @@ struct VolumeTree {
 
     Select(occurrence);
 
-    if (controls && !occurrence.voxel_slices) {
-      auto &appearance = workbench.geometry_appearance;
-      if (auto const mode = BuildModeButtons(
-            appearance.GetOccurrenceMode(scene, volume_id), volume_id == 0U)) {
-        appearance.SetOccurrenceMode(scene, volume_id, *mode);
+    if (owns_controls) {
+      if (auto const changed = BuildModeButtons(mode, volume_id == 0U)) {
+        appearance.SetOccurrenceMode(scene, volume_id, *changed);
       }
     }
 
@@ -369,7 +395,6 @@ struct VolumeTree {
         Physical(member);
       }
 
-      ImGui::TableSetColumnIndex(0);
       ImGui::TreePop();
     }
 
@@ -441,21 +466,11 @@ struct VolumeTree {
         Group(child);
       }
 
-      if (group.physical_leaves &&
-          group.physical_roots.size() <=
-            static_cast<std::size_t>(std::numeric_limits<int>::max())) {
-        ImGuiListClipper clipper;
-
-        clipper.Begin(static_cast<int>(group.physical_roots.size()),
-                      ImGui::GetFrameHeight() +
-                        (2.0F * ImGui::GetStyle().CellPadding.y));
-
-        while (clipper.Step()) {
-          for (int index = clipper.DisplayStart; index < clipper.DisplayEnd;
-               ++index) {
-            Physical(group.physical_roots[static_cast<std::size_t>(index)]);
-          }
-        }
+      if (group.physical_leaves) {
+        DrawClippedRows(group.physical_roots.size(),
+                        [&](std::size_t row) -> void {
+                          Physical(group.physical_roots[row]);
+                        });
       } else {
         for (auto const root : group.physical_roots) {
           Physical(root);

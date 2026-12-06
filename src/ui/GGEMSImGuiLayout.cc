@@ -42,7 +42,7 @@ namespace {
 // =============================================================================
 
 /*! \brief Panel identities participating in saved layout restoration. */
-constexpr std::array<char const *, 8U> k_layout_window_names{
+constexpr std::array<char const *, 7U> k_layout_window_names{
   ggems::ui::detail::k_output_window_name,
   ggems::ui::detail::k_status_window_name,
   ggems::ui::detail::k_viewport_window_name,

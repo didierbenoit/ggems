@@ -76,34 +76,12 @@ ResolveGeometryDisplayMode(GGEMSGeometryOccurrence const &occurrence,
   -> GGEMSGeometryDisplayMode;
 
 /*!
- * \brief Combines an occurrence mode with its voxel mapping or OBJ object mode.
- * \param[in] occurrence_mode Whole-occurrence visibility and topology.
- * \param[in] child_mode Independently retained child row mode.
- * \return None if either is hidden, otherwise the less solid of the two modes.
- */
-[[nodiscard]] auto
-ResolveChildDisplayMode(GGEMSGeometryDisplayMode occurrence_mode,
-                        GGEMSGeometryDisplayMode child_mode) noexcept
-  -> GGEMSGeometryDisplayMode;
-
-/*!
- * \brief Applies a whole-grid mode over one independent mapping mode.
- * \param[in] occurrence_mode Whole-grid visibility and topology.
- * \param[in] mapping_mode Original mapping row's display mode.
- * \return Effective mapping mode.
- */
-[[nodiscard]] auto
-ResolveVoxelDisplayMode(GGEMSGeometryDisplayMode occurrence_mode,
-                        GGEMSGeometryDisplayMode mapping_mode) noexcept
-  -> GGEMSGeometryDisplayMode;
-
-/*!
- * \brief Owns snapshot-local presentation edits and cached group summaries.
+ * \brief Owns presentation edits and summaries for a physical scene topology.
  *
- * Reset on every scene replacement. Methods borrow that same scene only for
- * the duration of the call; no scene pointers are retained. IDs and group or
- * mapping indices must belong to the reset scene. Only edit methods mutate
- * modes, keeping mixed-state counts coherent without per-frame member scans.
+ * Reset when the topology changes. Captured Runs with the same occurrences,
+ * ranges and mappings share these edits. Methods borrow a compatible scene
+ * only for the duration of the call. Only edit methods mutate modes, keeping
+ * mixed-state counts coherent without per-frame member scans.
  */
 class GGEMSGeometryAppearanceState {
 public:
@@ -124,18 +102,27 @@ public:
     -> std::span<GGEMSGeometryAppearance const>;
 
   /*!
-   * \brief Resolves one physical occurrence's effective mode.
-   * \param[in] scene The snapshot supplied to Reset.
+   * \brief Resolves the physical occurrence's own mode.
+   * \param[in] scene Snapshot with the topology supplied to Reset.
    * \param[in] volume_id Physical ID in that snapshot.
-   * \return Its independent effective mode.
+   * \return Its collective setting or physical hierarchy default.
    */
   [[nodiscard]] auto GetOccurrenceMode(GGEMSGeometryScene const &scene,
                                        std::uint32_t volume_id) const noexcept
     -> GGEMSGeometryDisplayMode;
 
   /*!
-   * \brief Changes one physical occurrence and its cached group summaries.
-   * \param[in] scene The snapshot supplied to Reset.
+   * \brief Reads the cached summary of the occurrence's drawable surfaces.
+   * \param[in] volume_id Physical occurrence in the reset scene.
+   * \return Uniform mode, or nullopt for mixed or empty drawable content.
+   */
+  [[nodiscard]] auto
+  GetOccurrenceSummary(std::uint32_t volume_id) const noexcept
+    -> std::optional<GGEMSGeometryDisplayMode>;
+
+  /*!
+   * \brief Assigns a mode to one occurrence and its ranges or mappings.
+   * \param[in] scene Snapshot with the topology supplied to Reset.
    * \param[in] volume_id Only physical ID to change.
    * \param[in] mode New independent mode; World remains None or Wireframe.
    */
@@ -146,19 +133,28 @@ public:
   /*!
    * \brief Returns a cached uniform group mode without scanning members.
    * \param[in] group_index Prepared scene group index.
-   * \return Uniform mode, or nullopt for a mixed group.
+   * \return Uniform mode, or nullopt for mixed or empty drawable content.
    */
   [[nodiscard]] auto GetGroupMode(std::uint32_t group_index) const noexcept
     -> std::optional<GGEMSGeometryDisplayMode>;
 
   /*!
    * \brief Assigns one mode to prepared group members once, on user command.
-   * \param[in] scene The snapshot supplied to Reset.
+   * \param[in] scene Snapshot with the topology supplied to Reset.
    * \param[in] group_index Prepared group defining the exact assignment scope.
    * \param[in] mode New mode, with no persistent parent filter.
    */
   auto SetGroupMode(GGEMSGeometryScene const &scene, std::uint32_t group_index,
                     GGEMSGeometryDisplayMode mode) noexcept -> void;
+
+  /*!
+   * \brief Borrows the source range indices of this occurrence's named OBJ
+   * rows.
+   * \param[in] volume_id Physical occurrence in the reset scene.
+   * \return Drawable named ranges in source order, valid until Reset or Clear.
+   */
+  [[nodiscard]] auto GetObjectRanges(std::uint32_t volume_id) const noexcept
+    -> std::span<std::uint32_t const>;
 
   /*!
    * \brief Reads a retained voxel mapping or OBJ range mode.
@@ -172,12 +168,14 @@ public:
 
   /*!
    * \brief Changes a child display choice in the current snapshot.
+   * \param[in] scene Snapshot providing the occurrence's controlling groups.
    * \param[in] volume_id Physical occurrence in the reset scene.
    * \param[in] index Snapshot-local mapping or mesh range index.
    * \param[in] mode Display override independent of the parent's mode.
    */
-  auto SetChildMode(std::uint32_t volume_id, std::uint32_t index,
-                    GGEMSGeometryDisplayMode mode) noexcept -> void;
+  auto SetChildMode(GGEMSGeometryScene const &scene, std::uint32_t volume_id,
+                    std::uint32_t index, GGEMSGeometryDisplayMode mode) noexcept
+    -> void;
 
   /*!
    * \brief Resolves the current mode of one exact voxel mapping row.
@@ -192,22 +190,55 @@ public:
 
   /*!
    * \brief Changes one mapping without rebuilding immutable central indices.
+   * \param[in] scene Snapshot providing the occurrence's controlling groups.
    * \param[in] volume_id Physical voxel occurrence in the reset scene.
    * \param[in] mapping_index Exact original mapping row, not a MaterialID.
    * \param[in] mode Transient presentation mode; color is preserved.
    */
-  auto SetVoxelMappingMode(std::uint32_t volume_id, std::uint32_t mapping_index,
+  auto SetVoxelMappingMode(GGEMSGeometryScene const &scene,
+                           std::uint32_t volume_id, std::uint32_t mapping_index,
                            GGEMSGeometryDisplayMode mode) noexcept -> void;
 
 private:
+  /*! \brief Numbers of drawable surfaces assigned None, Wireframe, and Solid.
+   */
+  using ModeCounts = std::array<std::size_t, 3>;
+
+  /*! \brief Presentation choice for one mesh range or voxel mapping. */
+  struct ChildMode {
+    /*! \brief Mode assigned to this range or mapping row. */
+    GGEMSGeometryDisplayMode mode;
+    /*! \brief True for a mesh range or mapping present on a central slice. */
+    bool drawable;
+  };
+
+  /*!
+   * \brief Replaces an occurrence's contribution to its prepared groups.
+   * \param[in] occurrence Occurrence whose drawable counts changed.
+   * \param[in] counts New counts for the occurrence.
+   */
+  auto SetCounts(GGEMSGeometryOccurrence const &occurrence,
+                 ModeCounts const &counts) noexcept -> void;
+
   /*! \brief Independent physical overrides indexed by VolumeID. */
   std::vector<GGEMSGeometryAppearance> occurrences_;
 
-  /*! \brief None/Wireframe/Solid member counts indexed by scene group. */
-  std::vector<std::array<std::size_t, 3>> group_counts_;
+  /*! \brief Drawable counts indexed by physical occurrence. */
+  std::vector<ModeCounts> occurrence_counts_;
+
+  /*! \brief Drawable counts indexed by scene group. */
+  std::vector<ModeCounts> group_counts_;
 
   /*! \brief Modes by VolumeID and voxel mapping or mesh range index. */
-  std::vector<std::vector<GGEMSGeometryDisplayMode>> child_modes_;
+  std::vector<std::vector<ChildMode>> child_modes_;
+
+  /*! \brief Named OBJ range indices for direct access to clipped tree rows. */
+  std::vector<std::uint32_t> object_ranges_;
+
+  /*!
+   * \brief Start of each occurrence's named ranges, with a final end offset.
+   */
+  std::vector<std::size_t> object_offsets_;
 };
 
 } // namespace ggems::render

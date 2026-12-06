@@ -1046,7 +1046,8 @@ TEST(GGEMSGeometryScene, MappingEditsRetainAllThreePlanesAndIndependentModes) {
     "1 2 3",
     labels,
     "0 0 Air\n1 1 Water Solid blue_babyblue\n"
-    "2 2 Water Wireframe red_ruby\n3 3 Air None white_white\n",
+    "2 2 Water Wireframe red_ruby\n3 3 Air None white_white\n"
+    "4 4 Air None white_white\n",
   };
   auto world = World();
   auto const imported = fixture.Import("XCAT");
@@ -1058,7 +1059,7 @@ TEST(GGEMSGeometryScene, MappingEditsRetainAllThreePlanesAndIndependentModes) {
   EXPECT_EQ(scene.groups[0].name, "XCAT");
   EXPECT_FALSE(scene.groups[0].physical_leaves);
   auto const &slices = *scene.occurrences[1U].voxel_slices;
-  ASSERT_EQ(slices.mappings.size(), 4U);
+  ASSERT_EQ(slices.mappings.size(), 5U);
   EXPECT_EQ(slices.mappings[0].material_name, "Air");
   EXPECT_EQ(slices.mappings[3].material_name, "Air");
   EXPECT_EQ(slices.mappings[3].first_label, 3U);
@@ -1071,9 +1072,7 @@ TEST(GGEMSGeometryScene, MappingEditsRetainAllThreePlanesAndIndependentModes) {
   auto const visible_count = [&] -> std::uint32_t {
     std::uint32_t result{};
     for (auto const &batch : slices.batches) {
-      auto const mode = ResolveVoxelDisplayMode(
-        state.GetOccurrenceMode(scene, 1U),
-        state.GetVoxelMappingMode(1U, batch.mapping_index));
+      auto const mode = state.GetVoxelMappingMode(1U, batch.mapping_index);
       if (mode != Mode::None) {
         result += batch.instance_count;
       }
@@ -1081,19 +1080,28 @@ TEST(GGEMSGeometryScene, MappingEditsRetainAllThreePlanesAndIndependentModes) {
     return result;
   };
   EXPECT_EQ(visible_count(), 7U);
-  state.SetVoxelMappingMode(1U, 0U, Mode::None);
+  EXPECT_FALSE(state.GetGroupMode(0U));
+  state.SetVoxelMappingMode(scene, 1U, 0U, Mode::None);
   EXPECT_EQ(visible_count(), 6U);
   state.SetGroupMode(scene, 0U, Mode::Wireframe);
-  EXPECT_EQ(state.GetVoxelMappingMode(1U, 1U), Mode::Solid);
+  EXPECT_EQ(state.GetVoxelMappingMode(1U, 1U), Mode::Wireframe);
   EXPECT_EQ(state.GetVoxelMappingMode(1U, 2U), Mode::Wireframe);
-  EXPECT_EQ(visible_count(), 6U);
+  EXPECT_EQ(visible_count(), 12U);
+  EXPECT_EQ(state.GetGroupMode(0U), Mode::Wireframe);
+  // Label four has a row and no central cells. Its edit changes no draw.
+  state.SetVoxelMappingMode(scene, 1U, 4U, Mode::None);
+  EXPECT_EQ(state.GetVoxelMappingMode(1U, 4U), Mode::None);
+  EXPECT_EQ(state.GetGroupMode(0U), Mode::Wireframe);
   state.SetGroupMode(scene, 0U, Mode::None);
   EXPECT_EQ(visible_count(), 0U);
+  state.SetVoxelMappingMode(scene, 1U, 3U, Mode::Solid);
+  EXPECT_EQ(visible_count(), 5U);
+  EXPECT_FALSE(state.GetGroupMode(0U));
+  EXPECT_FALSE(state.GetOccurrenceSummary(1U));
   state.SetGroupMode(scene, 0U, Mode::Solid);
-  EXPECT_EQ(visible_count(), 6U);
-  state.SetVoxelMappingMode(1U, 3U, Mode::Solid);
-  EXPECT_EQ(visible_count(), 11U);
-  EXPECT_EQ(state.GetVoxelMappingMode(1U, 0U), Mode::None);
+  EXPECT_EQ(visible_count(), 12U);
+  EXPECT_EQ(state.GetGroupMode(0U), Mode::Solid);
+  EXPECT_EQ(state.GetVoxelMappingMode(1U, 0U), Mode::Solid);
   EXPECT_EQ(slices.mappings[3].mode, Mode::None);
   EXPECT_EQ(slices.mappings[2].color, RED_Ruby);
   EXPECT_EQ(*scene.voxel_cells, immutable_cells);

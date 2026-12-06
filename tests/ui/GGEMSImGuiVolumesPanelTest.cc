@@ -758,19 +758,20 @@ TEST_F(GGEMSImGuiVolumes, VoxelMappingsRemainIndependentUnderGlobalControls) {
             Mode::Solid);
   EXPECT_EQ(workbench_.geometry_appearance.GetVoxelMappingMode(1U, 0U),
             Mode::None);
-  for (auto const mode : {Mode::Wireframe, Mode::None, Mode::Solid}) {
-    ChangeMode(1, mode);
-    EXPECT_EQ(workbench_.geometry_appearance.GetOccurrenceMode(scene_, 1U),
-              mode);
-    EXPECT_EQ(workbench_.geometry_appearance.GetVoxelMappingMode(1U, 0U),
-              Mode::None);
-    EXPECT_EQ(workbench_.geometry_appearance.GetVoxelMappingMode(1U, 1U),
-              Mode::Solid);
-    EXPECT_EQ(workbench_.geometry_appearance.GetVoxelMappingMode(1U, 2U),
-              Mode::Wireframe);
-    EXPECT_EQ(workbench_.geometry_appearance.GetVoxelMappingMode(1U, 3U),
-              Mode::Solid);
+  ChangeMode(1, Mode::None);
+  for (auto const row : {3, 4, 5, 6}) {
+    EXPECT_TRUE(HasSelectedFill(row, Mode::None));
   }
+  ChangeMode(4, Mode::Solid);
+  LeaveControls();
+  EXPECT_TRUE(HasSelectedFill(4, Mode::Solid));
+  EXPECT_TRUE(HasSelectedFill(3, Mode::None));
+  Frame(true);
+  EXPECT_NE(text_.find("XCAT (1) Mixed"), std::string::npos);
+  ChangeMode(1, Mode::Solid);
+  LeaveControls();
+  EXPECT_TRUE(HasSelectedFill(1, Mode::Solid));
+  EXPECT_TRUE(HasSelectedFill(3, Mode::Solid));
   EXPECT_EQ(workbench_.selected_volume_id, 1U);
   EXPECT_EQ(scene_.occurrences[1].voxel_slices->palette_size, 2U);
   EXPECT_EQ(scene_.occurrences[1].voxel_slices->mappings[0].mode, Mode::Solid);
@@ -862,6 +863,15 @@ TEST_F(GGEMSImGuiVolumes, InspectorReadsSelectedMlcBoundsFromDisplayedRun) {
   ASSERT_TRUE(leaf->bounds_pm);
   mesh.SetComponentTranslation("A30", {.x = (5_mm).value});
   Load(render::BuildGeometryScene(world));
+  Click(Row(2, 2, true));
+  PauseClicks();
+  auto *tree = Child("##volume_tree");
+  ASSERT_GT(tree->ScrollMax.y, tree->Size.y);
+  ImGui::SetScrollY(tree, tree->ScrollMax.y);
+  Settle();
+  auto const rows = workbench_.geometry_appearance.GetObjectRanges(1U);
+  Click(Row(2 + static_cast<int>(rows.size()), 3));
+  EXPECT_EQ(workbench_.selected_mesh_component, rows.back());
   auto const &ranges = scene_.occurrences[1].indexed_mesh->ranges;
   auto const object = static_cast<std::uint32_t>(leaf - components.begin());
   auto const range =
@@ -907,8 +917,31 @@ TEST_F(GGEMSImGuiVolumes, DuplicateObjRowsSelectFrameAndHideIndependently) {
   auto world = MakeWorld();
   world.AddVolume(mesh);
   Load(render::BuildGeometryScene(world));
+  auto const &appearance = workbench_.geometry_appearance;
+  // Only the named group owns the collective buttons.
+  ChangeMode(2, Mode::None);
+  EXPECT_EQ(appearance.GetGroupMode(0U), Mode::Solid);
   Click(Row(2, 2, true));
   PauseClicks();
+  for (auto const mode : {Mode::Wireframe, Mode::None}) {
+    ChangeMode(1, mode);
+    LeaveControls();
+    EXPECT_TRUE(HasSelectedFill(1, mode));
+    EXPECT_TRUE(HasSelectedFill(3, mode));
+    EXPECT_TRUE(HasSelectedFill(4, mode));
+    ChangeMode(3, Mode::Solid);
+    LeaveControls();
+    EXPECT_TRUE(HasSelectedFill(3, Mode::Solid));
+    EXPECT_TRUE(HasSelectedFill(4, mode));
+    for (auto const choice : {Mode::None, Mode::Wireframe, Mode::Solid}) {
+      EXPECT_FALSE(HasSelectedFill(1, choice));
+    }
+    Frame(true);
+    EXPECT_NE(text_.find("Collimator (1) Mixed"), std::string::npos);
+  }
+  ChangeMode(1, Mode::Solid);
+  LeaveControls();
+  EXPECT_TRUE(HasSelectedFill(1, Mode::Solid));
   Click(Row(4, 3));
   ASSERT_EQ(workbench_.selected_volume_id, 1U);
   // The anonymous first range has no row. Source object 1 is range 2.
@@ -927,7 +960,6 @@ TEST_F(GGEMSImGuiVolumes, DuplicateObjRowsSelectFrameAndHideIndependently) {
   EXPECT_NE(text_.find("Triangles: 12"), std::string::npos);
   EXPECT_NE(text_.find("Name: Tungsten"), std::string::npos);
   ChangeMode(3, Mode::None);
-  auto const &appearance = workbench_.geometry_appearance;
   EXPECT_EQ(appearance.GetChildMode(1U, 1U), Mode::None);
   EXPECT_EQ(appearance.GetChildMode(1U, 2U), Mode::Solid);
   EXPECT_EQ(workbench_.selected_mesh_component, 2U);
@@ -938,6 +970,29 @@ TEST_F(GGEMSImGuiVolumes, DuplicateObjRowsSelectFrameAndHideIndependently) {
   Click(Row(1, 1));
   EXPECT_EQ(workbench_.selected_geometry_group, 0U);
   EXPECT_FALSE(workbench_.selected_mesh_component);
+}
+
+TEST_F(GGEMSImGuiVolumes, UnnamedMeshKeepsItsCollectiveControls) {
+  auto const path = std::filesystem::path{GGEMS_TEST_PROBE_ROOT}.parent_path() /
+                    "navigation/meshes/three_slabs.obj";
+  GGEMSMesh mesh{path, "mm"};
+  mesh.SetMaterial(BuildBuiltInMaterial("Tungsten"));
+  auto world = MakeWorld();
+  world.AddVolume(mesh);
+  Load(render::BuildGeometryScene(world));
+  ASSERT_TRUE(scene_.groups.empty());
+  Click(Row(1, 1, true));
+  PauseClicks();
+  ChangeMode(1, Mode::None);
+  ChangeMode(2, Mode::Solid);
+  LeaveControls();
+  Frame(true);
+  EXPECT_NE(text_.find("Mesh #1 Mixed"), std::string::npos);
+  EXPECT_TRUE(HasSelectedFill(2, Mode::Solid));
+  EXPECT_TRUE(HasSelectedFill(3, Mode::None));
+  ChangeMode(1, Mode::Solid);
+  LeaveControls();
+  EXPECT_TRUE(HasSelectedFill(1, Mode::Solid));
 }
 
 } // namespace

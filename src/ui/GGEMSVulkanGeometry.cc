@@ -540,10 +540,8 @@ auto GGEMSVulkanGeometry::Record(
       continue;
     }
 
-    auto const mode =
-      appearance.GetOccurrenceMode(*scene_, occurrence.volume_id);
-
-    if (mode == render::GGEMSGeometryDisplayMode::None) {
+    if (appearance.GetOccurrenceSummary(occurrence.volume_id) ==
+        render::GGEMSGeometryDisplayMode::None) {
       continue;
     }
 
@@ -574,7 +572,7 @@ auto GGEMSVulkanGeometry::Record(
       // Consume its stencil bit once, including coincident Wireframe edges.
       constants.color[3U] = 0.0F;
 
-      DrawOccurrence(command_buffer, occurrence, mode, first_range, component,
+      DrawOccurrence(command_buffer, occurrence, first_range, component,
                      selected_only, appearance, bound_mode, constants);
 
       command_buffer.setStencilOp(vk::StencilFaceFlagBits::eFrontAndBack,
@@ -583,7 +581,7 @@ auto GGEMSVulkanGeometry::Record(
       constants.color[3U] = 0.5F;
     }
 
-    DrawOccurrence(command_buffer, occurrence, mode, first_range, component,
+    DrawOccurrence(command_buffer, occurrence, first_range, component,
                    selected_only, appearance, bound_mode, constants);
   }
 }
@@ -592,8 +590,7 @@ auto GGEMSVulkanGeometry::Record(
 
 auto GGEMSVulkanGeometry::DrawOccurrence(
   vk::raii::CommandBuffer const &command_buffer,
-  render::GGEMSGeometryOccurrence const &occurrence,
-  render::GGEMSGeometryDisplayMode mode, std::uint32_t first_range,
+  render::GGEMSGeometryOccurrence const &occurrence, std::uint32_t first_range,
   std::optional<std::uint32_t> component, bool selected_only,
   render::GGEMSGeometryAppearanceState const &appearance,
   std::optional<render::GGEMSGeometryDisplayMode> &bound_mode,
@@ -630,11 +627,7 @@ auto GGEMSVulkanGeometry::DrawOccurrence(
       }
 
       auto const &range = ranges[i];
-      auto const draw_mode =
-        range.object_index
-          ? render::ResolveChildDisplayMode(
-              mode, appearance.GetChildMode(occurrence.volume_id, i))
-          : mode;
+      auto const draw_mode = appearance.GetChildMode(occurrence.volume_id, i);
 
       if (draw_mode != render::GGEMSGeometryDisplayMode::None) {
         constants.draw_offset = range.first_triangle;
@@ -647,14 +640,14 @@ auto GGEMSVulkanGeometry::DrawOccurrence(
 
   if (!occurrence.voxel_slices) {
     constants.draw_offset = 0U;
-    draw(mode, mesh.vertex_count, 1U, 0U);
+    draw(appearance.GetOccurrenceMode(*scene_, occurrence.volume_id),
+         mesh.vertex_count, 1U, 0U);
     return;
   }
 
   for (auto const &batch : occurrence.voxel_slices->batches) {
-    auto const draw_mode = render::ResolveVoxelDisplayMode(
-      mode, appearance.GetVoxelMappingMode(occurrence.volume_id,
-                                           batch.mapping_index));
+    auto const draw_mode =
+      appearance.GetVoxelMappingMode(occurrence.volume_id, batch.mapping_index);
 
     if (draw_mode == render::GGEMSGeometryDisplayMode::None) {
       continue;
