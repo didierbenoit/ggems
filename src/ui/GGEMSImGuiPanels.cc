@@ -33,6 +33,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <format>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -177,14 +178,18 @@ auto BuildEmissionGroupEntries(
       static_cast<std::size_t>(population.first_emission_index) + offset;
     auto const &emission = emission_records[emission_index];
 
-    std::string_view const particle_type{
-      core::particles::ToLongName(
-        core::particles::FromKernelParticleType(emission.particle_type)),
-    };
+    auto const original = emissions[offset].GetParticleType();
+    auto const effective =
+      core::particles::FromKernelParticleType(emission.particle_type);
+    std::string particle_label{core::particles::ToLongName(original)};
 
-    ImGui::Text("[%u] %.*s - %.8g per decay - %llu sampled",
-                static_cast<unsigned int>(offset),
-                static_cast<int>(particle_type.size()), particle_type.data(),
+    if (original != effective) {
+      particle_label +=
+        std::format(" -> {}", core::particles::ToLongName(effective));
+    }
+
+    ImGui::Text("[%u] %s - %.8g per decay - %llu sampled",
+                static_cast<unsigned int>(offset), particle_label.c_str(),
                 static_cast<double>(emissions[offset].GetYieldPerDecay()),
                 static_cast<unsigned long long>(
                   group_ranges[emission_index].primary_count));
@@ -321,6 +326,13 @@ auto BuildSourceEntries(
         ImGui::Text("Radionuclide: %.*s",
                     static_cast<int>(radionuclide_name.size()),
                     radionuclide_name.data());
+
+        if (record.emitted_particle_type ==
+            core::particles::ToKernelParticleType(
+              core::particles::GGEMSParticleType::Aionino)) {
+          ImGui::TextUnformatted("Particle override: Aionino");
+        }
+
         ImGui::Text("Half-life: %.8g s",
                     static_cast<double>(definition->GetHalfLifeSeconds()));
         ImGui::Text("Emission groups: %u",

@@ -77,6 +77,9 @@ struct GGEMSActivityDrivenSourceConfiguration {
 
   /*! \brief Absolute simulation reference time in picoseconds. */
   std::uint64_t reference_time_ps{0ULL};
+
+  /*! \brief Emits diagnostic Aionino primaries for every radionuclide group. */
+  bool aionino_override{false};
 };
 
 /*! \brief Owns either count-based or activity-based population settings. */

@@ -575,4 +575,133 @@ TEST(GGEMSRadionuclideSourceSnapshot,
   EXPECT_EQ(snapshot.GetRanges()[1U].primary_count, 0ULL);
 }
 
+// =============================================================================
+// =============================================================================
+
+TEST(GGEMSRadionuclideSourceSnapshot,
+     ParticleOverrideFollowsPopulationLifecycle) {
+  using ggems::core::GGEMSRecoverable;
+  using ggems::core::particles::GGEMSParticleType;
+  Source source;
+  EXPECT_THROW(source.SetParticleOverride(GGEMSParticleType::Aionino),
+               GGEMSRecoverable);
+  auto const definition = MakeDiscreteDefinition();
+  ggems::units::Activity const activity{1'000U};
+  source.SetRadionuclide(definition, activity, 0U);
+  EXPECT_THROW(source.SetParticleOverride(GGEMSParticleType::Gamma),
+               GGEMSRecoverable);
+  EXPECT_FALSE(
+    source.BuildActivityDrivenPopulationConfiguration().aionino_override);
+  EXPECT_EQ(&source.SetParticleOverride(GGEMSParticleType::Aionino), &source);
+  EXPECT_TRUE(
+    source.BuildActivityDrivenPopulationConfiguration().aionino_override);
+  source.SetRadionuclide(definition, activity, 0U);
+  EXPECT_FALSE(
+    source.BuildActivityDrivenPopulationConfiguration().aionino_override);
+  source.FinalizeInitialization();
+  EXPECT_THROW(source.SetParticleOverride(GGEMSParticleType::Aionino),
+               GGEMSRecoverable);
+}
+
+// =============================================================================
+// =============================================================================
+
+TEST(GGEMSRadionuclideSourceSnapshot,
+     ParticleOverridePreservesEnergyTablesAndSampledRanges) {
+  using ggems::core::particles::GGEMSParticleType;
+  using ggems::core::particles::ToKernelParticleType;
+  auto const f18 = std::make_shared<Definition const>(
+    ggems::core::radioactivity::builtins::BuildF18Radionuclide());
+  auto const snapshot =
+    [](
+      SourcePtr const &source) -> ggems::core::sources::GGEMSSourceRunSnapshot {
+    std::array const sources{source};
+    auto const configuration =
+      ggems::core::sources::BuildSourceConfigurationSnapshot(sources);
+    Planner planner{sources, MakeRandom()};
+    auto const candidate = planner.BuildCandidate(
+      {.start_ps = 0ULL, .stop_ps = 1'000'000'000'000ULL});
+    return ggems::core::sources::BuildSourceRunSnapshot(sources, configuration,
+                                                        candidate.GetPlan());
+  };
+
+  for (auto const &definition : {f18, MakeDiscreteDefinition()}) {
+    SCOPED_TRACE(definition->GetCanonicalName());
+    constexpr long double activity_bq{24.0L};
+    auto const ordinary = MakeActivitySource(definition, activity_bq);
+    auto const diagnostic = MakeActivitySource(definition, activity_bq);
+    diagnostic->SetParticleOverride(GGEMSParticleType::Aionino);
+    auto const original = snapshot(ordinary);
+    auto const overridden = snapshot(diagnostic);
+
+    EXPECT_EQ(original.GetRadionuclideDefinitions().at(0), definition);
+    EXPECT_EQ(overridden.GetRadionuclideDefinitions().at(0), definition);
+    auto const &plain_record = original.GetRecords().at(0);
+    auto const &diagnostic_record = overridden.GetRecords().at(0);
+    EXPECT_EQ(plain_record.emitted_particle_type,
+              ToKernelParticleType(GGEMSParticleType::Unknown));
+    EXPECT_EQ(diagnostic_record.emitted_particle_type,
+              ToKernelParticleType(GGEMSParticleType::Aionino));
+    EXPECT_EQ(diagnostic_record.energy_micro_eV, 0ULL);
+    EXPECT_EQ(diagnostic_record.time_start_ps, plain_record.time_start_ps);
+    EXPECT_EQ(diagnostic_record.time_stop_ps, plain_record.time_stop_ps);
+    EXPECT_EQ(diagnostic_record.source_id, plain_record.source_id);
+
+    EXPECT_GT(original.GetTotalPrimaryCount(), 0ULL);
+    EXPECT_EQ(overridden.GetTotalPrimaryCount(),
+              original.GetTotalPrimaryCount());
+    EXPECT_EQ(overridden.GetRanges().at(0).primary_count,
+              original.GetRanges().at(0).primary_count);
+    EXPECT_EQ(overridden.GetRanges().at(0).projection_primary_begin,
+              original.GetRanges().at(0).projection_primary_begin);
+    auto const &plain_population = original.GetPopulationRecords().at(0);
+    auto const &diagnostic_population = overridden.GetPopulationRecords().at(0);
+    EXPECT_EQ(diagnostic_population.population_mode,
+              plain_population.population_mode);
+    EXPECT_EQ(diagnostic_population.scaled_decay,
+              plain_population.scaled_decay);
+    EXPECT_EQ(diagnostic_population.first_emission_index,
+              plain_population.first_emission_index);
+    EXPECT_EQ(diagnostic_population.emission_count,
+              plain_population.emission_count);
+
+    auto const emissions = definition->GetEmissions();
+    ASSERT_EQ(original.GetEmissionRecords().size(), emissions.size());
+    ASSERT_EQ(overridden.GetEmissionRecords().size(), emissions.size());
+    for (std::size_t i = 0; i < emissions.size(); ++i) {
+      auto const &plain = original.GetEmissionRecords()[i];
+      auto const &effective = overridden.GetEmissionRecords()[i];
+      EXPECT_EQ(plain.particle_type,
+                ToKernelParticleType(emissions[i].GetParticleType()));
+      EXPECT_EQ(effective.particle_type,
+                ToKernelParticleType(GGEMSParticleType::Aionino));
+      EXPECT_EQ(effective.energy_distribution_record_index,
+                plain.energy_distribution_record_index);
+      EXPECT_EQ(effective.mono_energy_micro_eV, plain.mono_energy_micro_eV);
+      auto const &expected = original.GetGroupRanges().at(i);
+      auto const &actual = overridden.GetGroupRanges().at(i);
+      EXPECT_EQ(actual.source_local_primary_begin,
+                expected.source_local_primary_begin);
+      EXPECT_EQ(actual.primary_count, expected.primary_count);
+    }
+
+    auto const &energies = original.GetEnergyDistributionRecords();
+    ASSERT_EQ(overridden.GetEnergyDistributionRecords().size(),
+              energies.size());
+    for (std::size_t i = 0; i < energies.size(); ++i) {
+      auto const &actual = overridden.GetEnergyDistributionRecords()[i];
+      EXPECT_EQ(actual.distribution_type, energies[i].distribution_type);
+      EXPECT_EQ(actual.table_count, energies[i].table_count);
+      EXPECT_EQ(actual.table_offset, energies[i].table_offset);
+      EXPECT_EQ(actual.regular_bin_width_micro_eV,
+                energies[i].regular_bin_width_micro_eV);
+    }
+    EXPECT_EQ(overridden.GetEnergyValuesMicroElectronVolt(),
+              original.GetEnergyValuesMicroElectronVolt());
+    EXPECT_EQ(overridden.GetRelativeWeights(), original.GetRelativeWeights());
+    EXPECT_EQ(overridden.GetCumulativeTicketUpperBounds(),
+              original.GetCumulativeTicketUpperBounds());
+  }
+}
+
 } // namespace

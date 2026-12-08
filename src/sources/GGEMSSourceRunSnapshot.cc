@@ -218,8 +218,9 @@ auto PackSourceConfiguration(std::span<GGEMSSource const *const> sources)
           : 0ULL;
 
       packed.source_emission_records.push_back({
-        .particle_type =
-          particles::ToKernelParticleType(emission.GetParticleType()),
+        .particle_type = particles::ToKernelParticleType(
+          configuration.aionino_override ? particles::GGEMSParticleType::Aionino
+                                         : emission.GetParticleType()),
         .energy_distribution_record_index = energy_record_index,
         .mono_energy_micro_eV = mono_energy_micro_eV,
       });

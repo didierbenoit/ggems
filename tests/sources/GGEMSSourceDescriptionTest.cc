@@ -195,6 +195,12 @@ TEST(GGEMSSourceDescription,
   EXPECT_EQ(description.find("Time: fixed at"), std::string::npos);
   EXPECT_EQ(description.find("Particle:"), std::string::npos);
   EXPECT_EQ(description.find("Energy:"), std::string::npos);
+  EXPECT_EQ(description.find("Particle override:"), std::string::npos);
+  source.SetParticleOverride(
+    ggems::core::particles::GGEMSParticleType::Aionino);
+  auto const overridden = ggems::core::sources::DescribeSource(source);
+  ExpectContains(overridden, "Particle override: Aionino");
+  ExpectContains(overridden, "Radionuclide: F-18");
   EXPECT_EQ(description.find("Energy distribution:"), std::string::npos);
 }
 

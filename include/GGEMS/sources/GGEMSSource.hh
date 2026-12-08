@@ -128,7 +128,8 @@ public:
    * \brief Selects an activity-driven population before initialization.
    *
    * Activity and chronology are consumed during planning; this setter checks
-   * only the definition pointer and mutability.
+   * only the definition pointer and mutability. Reconfiguration clears any
+   * particle override.
    *
    * \param[in] radionuclide Non-null shared immutable emission definition.
    * \param[in] activity_at_reference_time Nonnegative parent activity in
@@ -142,6 +143,16 @@ public:
     std::shared_ptr<radioactivity::GGEMSRadionuclideDefinition const>
       radionuclide,
     units::Activity activity_at_reference_time, std::uint64_t reference_time_ps)
+    -> GGEMSSource &;
+
+  /*!
+   * \brief Substitutes Aionino for every activity-driven emission.
+   * \param[in] particle_type Diagnostic species; only Aionino is supported.
+   * \return This source for chained configuration.
+   * \throws GGEMSRecoverable If finalized, count-driven, or given another
+   * species.
+   */
+  auto SetParticleOverride(particles::GGEMSParticleType particle_type)
     -> GGEMSSource &;
 
   /*!
@@ -439,8 +450,8 @@ public:
   /*!
    * \brief Copies and validates the current analytic pose and birth record.
    *
-   * Activity-driven records clear the single particle-kind and monoenergy
-   * fields; their emissions are described separately.
+   * Activity-driven records report the diagnostic particle override or Unknown
+   * and zero monoenergy. Emission records own the birth laws.
    *
    * \return Independent record copy.
    * \throws GGEMSRecoverable If the candidate analytic record has invalid

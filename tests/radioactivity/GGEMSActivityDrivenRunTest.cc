@@ -33,6 +33,7 @@
 #include <limits>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -42,18 +43,24 @@
 
 #include "GGEMS/GGEMSException.hh"
 #include "GGEMS/GGEMSRun.hh"
+#include "GGEMS/geometry/GGEMSBox.hh"
+#include "GGEMS/geometry/GGEMSGeometryTypes.hh"
+#include "GGEMS/geometry/GGEMSWorld.hh"
+#include "GGEMS/materials/builtins/GGEMSBuiltInMaterials.hh"
 #include "GGEMS/observer/GGEMSObserverRecord.hh"
 #include "GGEMS/observer/GGEMSObserverTypes.hh"
 #include "GGEMS/observer/GGEMSTransportObserver.hh"
 #include "GGEMS/particles/GGEMSParticleTypes.hh"
 #include "GGEMS/radioactivity/GGEMSRadionuclideDefinition.hh"
 #include "GGEMS/radioactivity/GGEMSRadionuclideEmission.hh"
+#include "GGEMS/radioactivity/builtins/GGEMSBuiltInRadionuclides.hh"
 #include "GGEMS/random/GGEMSRandom.hh"
 #include "GGEMS/sources/GGEMSEnergyDistribution.hh"
 #include "GGEMS/sources/GGEMSSourcePopulationPlan.hh"
 #include "GGEMS/sources/GGEMSSource.hh"
 #include "GGEMS/sources/GGEMSSourceRunSnapshot.hh"
 #include "GGEMS/units/GGEMSActivityUnits.hh"
+#include "GGEMS/units/GGEMSLengthUnits.hh"
 #include "GGEMS/units/GGEMSUnitConversion.hh"
 #include "GGEMS/opencl/GGEMSOpenCL.hh"
 
@@ -501,4 +508,111 @@ TEST_F(GGEMSActivityDrivenRunTest,
             k_second_ps);
   EXPECT_EQ(reference_second_snapshot->GetRecords()[0U].time_stop_ps,
             2ULL * k_second_ps);
+}
+
+// At this Y, a continuous 30 mm flight rounds up one FP32 spacing. The three
+// 10 mm segments through the Box each round back to the original Y.
+TEST_F(GGEMSActivityDrivenRunTest, OverriddenF18NavigatesBoxAndRequiresWorld) {
+  using namespace ggems;
+  using namespace ggems::core;
+  using namespace ggems::units;
+  constexpr std::int64_t birth_y = 1ULL << 35U;
+  auto const f18 =
+    std::make_shared<radioactivity::GGEMSRadionuclideDefinition const>(
+      radioactivity::builtins::BuildF18Radionuclide());
+  for (bool attach_world : {false, true}) {
+    auto source = MakeActivitySource(f18, 16.0L);
+    source->SetPointEmission()
+      .SetFixedAngularDistribution()
+      .SetPositionPicoMeter(-14'000'000'000LL, birth_y, 0)
+      .SetDirection(1, 0x1p-23, 0)
+      .SetParticleOverride(particles::GGEMSParticleType::Aionino);
+    auto observer = MakeObserver();
+    GGEMSRun run;
+    run.SetRandom(MakeRandom());
+    run.AddSource(source);
+    run.SetObserver(observer);
+    run.SetTimePicoSecond(0, 2 * k_second_ps, k_second_ps);
+    if (attach_world) {
+      auto world = std::make_shared<geometry::GGEMSWorld>();
+      world->SetSize(32_mm, 160_mm, 100_mm)
+        .SetMaterial(materials::builtins::BuildBuiltInMaterial("Vacuum"));
+      geometry::GGEMSBox box;
+      box.SetSize(10_mm, 4_mm, 12_mm)
+        .SetPosition(geometry::MakePositionPM(1'000'000'000LL, birth_y, 0))
+        .SetMaterial(materials::builtins::BuildBuiltInMaterial("Water"));
+      world->AddVolume(box);
+      run.SetWorld(world);
+    }
+    ASSERT_NO_THROW(run.Initialize());
+    auto const expect_preflight_failure =
+      [&](std::string_view diagnostic) -> void {
+      try {
+        run.Run();
+        FAIL() << "Expected Run preflight failure: " << diagnostic;
+      } catch (GGEMSRecoverable const &error) {
+        EXPECT_TRUE(std::string_view{error.what()}.contains(diagnostic))
+          << error.what();
+      }
+    };
+    if (!attach_world) {
+      expect_preflight_failure("requires an explicit finite World");
+      continue;
+    }
+    ASSERT_NO_THROW(run.Run());
+    auto const snapshot = run.GetLastSourceRunSnapshot();
+    ASSERT_TRUE(snapshot);
+    auto const primary_count = snapshot->GetTotalPrimaryCount();
+    ASSERT_GT(primary_count, 0U);
+    auto const records = observer->GetRecords();
+    ASSERT_EQ(records.size(), 2 * primary_count);
+    std::size_t exits{};
+    for (auto const &record : records) {
+      EXPECT_EQ(record.particle_type, particles::ToKernelParticleType(
+                                        particles::GGEMSParticleType::Aionino));
+      EXPECT_EQ(record.position_valid, 1U);
+      EXPECT_EQ(record.position_y_pm, birth_y);
+      if (record.record_kind == k_source_record_kind) {
+        EXPECT_EQ(record.position_x_pm, -14'000'000'000LL);
+      } else {
+        EXPECT_EQ(record.record_kind,
+                  observer::ToKernelObserverRecordKind(
+                    observer::GGEMSObserverRecordKind::Terminal));
+        EXPECT_EQ(record.status,
+                  particles::ToKernelParticleStatus(
+                    particles::GGEMSParticleStatus::EscapedWorld));
+        EXPECT_EQ(record.position_x_pm, 16'000'000'000LL);
+        ++exits;
+      }
+    }
+    EXPECT_EQ(exits, primary_count);
+    source->SetPositionPicoMeter(17'000'000'000LL, birth_y, 0);
+    expect_preflight_failure("origin lies outside the World");
+    EXPECT_EQ(run.GetCurrentTimePicoSecond(), k_second_ps);
+  }
+}
+
+// Only populated Aionino slots require geometry in a mixed-source Run.
+TEST_F(GGEMSActivityDrivenRunTest, ZeroActivityAioninoDoesNotRequireWorld) {
+  using namespace ggems::core;
+  auto empty = MakeActivitySource(MakeMonoRadionuclide(), 0.0L);
+  empty->SetParticleOverride(particles::GGEMSParticleType::Aionino);
+  auto gamma = std::make_shared<sources::GGEMSSource>();
+  gamma->SetPrimaryCount(1U).SetEmittedParticleType(
+    particles::GGEMSParticleType::Gamma);
+
+  GGEMSRun run;
+  run.SetRandom(MakeRandom());
+  run.AddSource(empty);
+  run.AddSource(gamma);
+  run.SetTimePicoSecond(0, k_second_ps, k_second_ps);
+  ASSERT_NO_THROW(run.Initialize());
+  ASSERT_NO_THROW(run.Run());
+
+  auto const snapshot = run.GetLastSourceRunSnapshot();
+  ASSERT_TRUE(snapshot);
+  ASSERT_EQ(snapshot->GetRanges().size(), 2U);
+  EXPECT_EQ(snapshot->GetRanges()[0].primary_count, 0U);
+  EXPECT_EQ(snapshot->GetRanges()[1].primary_count, 1U);
+  EXPECT_EQ(snapshot->GetTotalPrimaryCount(), 1U);
 }

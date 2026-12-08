@@ -158,9 +158,12 @@ auto GGEMSSource::FinalizeInitialization() noexcept -> void {
 auto GGEMSSource::BuildExecutionRecord() const -> GGEMSSourceRecord {
   GGEMSSourceRecord record = record_;
 
-  if (GetPopulationMode() == GGEMSSourcePopulationMode::ActivityDriven) {
-    record.emitted_particle_type =
-      particles::ToKernelParticleType(particles::GGEMSParticleType::Unknown);
+  if (auto const *activity =
+        std::get_if<GGEMSActivityDrivenSourceConfiguration>(
+          &population_configuration_)) {
+    record.emitted_particle_type = particles::ToKernelParticleType(
+      activity->aionino_override ? particles::GGEMSParticleType::Aionino
+                                 : particles::GGEMSParticleType::Unknown);
     record.energy_micro_eV = 0ULL;
   }
 
@@ -273,6 +276,29 @@ auto GGEMSSource::SetRadionuclide(
     .reference_time_ps = reference_time_ps,
   };
 
+  return *this;
+}
+
+// -----------------------------------------------------------------------------
+
+auto GGEMSSource::SetParticleOverride(
+  particles::GGEMSParticleType particle_type) -> GGEMSSource & {
+  CheckPopulationConfigurationMutable();
+
+  auto *activity = std::get_if<GGEMSActivityDrivenSourceConfiguration>(
+    &population_configuration_);
+
+  if (activity == nullptr) {
+    throw ggems::core::GGEMSRecoverable(
+      "A particle override requires an ActivityDriven GGEMSSource.");
+  }
+
+  if (particle_type != particles::GGEMSParticleType::Aionino) {
+    throw ggems::core::GGEMSRecoverable(
+      "Only Aionino is supported as a diagnostic particle override.");
+  }
+
+  activity->aionino_override = true;
   return *this;
 }
 

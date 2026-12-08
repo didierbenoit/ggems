@@ -95,8 +95,7 @@ protected:
 // =============================================================================
 // =============================================================================
 
-// Source orientation must remain normalized and right-handed, including
-// nontrivial input directions.
+// Both effective species must match the same single-worker draw sequence.
 TEST_F(GGEMSActivitySourceRandomOrderTest,
        ConsumesTimeThenPositionThenDirectionThenEnergyForEveryEngine) {
   auto &opencl = ggems::ocl::GGEMSOpenCL::GetInstance();
@@ -122,9 +121,7 @@ TEST_F(GGEMSActivitySourceRandomOrderTest,
     .emission_count = 1U,
     .scaled_decay = 0.125F,
   };
-  EmissionRecord const emission{
-    .particle_type =
-      ggems::core::particles::ToKernelParticleType(ParticleType::Gamma),
+  EmissionRecord emission{
     .energy_distribution_record_index = 0U,
     .mono_energy_micro_eV = 0ULL,
   };
@@ -153,7 +150,7 @@ TEST_F(GGEMSActivitySourceRandomOrderTest,
 
     std::array<float, 6U> sampled_positions{};
     std::array<float, 6U> sampled_directions{};
-    std::array<std::uint64_t, 4U> sampled_values{};
+    std::array<std::uint64_t, 5U> sampled_values{};
     std::array<std::uint32_t, 2U> next_words{};
 
     auto sample_buffer =
@@ -181,13 +178,8 @@ TEST_F(GGEMSActivitySourceRandomOrderTest,
     auto next_word_buffer =
       context.CreateSVMBuffer(ggems::units::Bytes{sizeof(next_words)});
 
-    ggems::ocl::WriteSVMFromHost(sample_buffer,
-                                 std::span<std::byte const>{sample_state});
-    ggems::ocl::WriteSVMFromHost(reference_buffer,
-                                 std::span<std::byte const>{reference_state});
     ggems::ocl::WriteSVMFromHost(source_buffer, device_source);
     ggems::ocl::WriteSVMFromHost(population_buffer, population);
-    ggems::ocl::WriteSVMFromHost(emission_buffer, emission);
     ggems::ocl::WriteSVMFromHost(distribution_buffer, energy_distribution);
     ggems::ocl::WriteSVMFromHost(energy_buffer, std::span{k_energy_values});
     ggems::ocl::WriteSVMFromHost(ticket_buffer, std::span{k_ticket_upper});
@@ -218,27 +210,37 @@ TEST_F(GGEMSActivitySourceRandomOrderTest,
     kernel.SetArgSVMPointer(9U, direction_buffer.GetData());
     kernel.SetArgSVMPointer(10U, value_buffer.GetData());
     kernel.SetArgSVMPointer(11U, next_word_buffer.GetData());
-    kernel.Run({1U}, {1U});
+    for (auto type : {ParticleType::Gamma, ParticleType::Aionino}) {
+      SCOPED_TRACE(static_cast<std::uint32_t>(type));
+      emission.particle_type =
+        ggems::core::particles::ToKernelParticleType(type);
+      ggems::ocl::WriteSVMFromHost(emission_buffer, emission);
+      ggems::ocl::WriteSVMFromHost(sample_buffer, std::span{initial_state});
+      ggems::ocl::WriteSVMFromHost(reference_buffer, std::span{initial_state});
+      kernel.Run({1U}, {1U});
 
-    ggems::ocl::ReadSVMToHost(sample_buffer,
-                              std::span<std::byte>{sample_state});
-    ggems::ocl::ReadSVMToHost(reference_buffer,
-                              std::span<std::byte>{reference_state});
-    ggems::ocl::ReadSVMToHost(position_buffer, std::span{sampled_positions});
-    ggems::ocl::ReadSVMToHost(direction_buffer, std::span{sampled_directions});
-    ggems::ocl::ReadSVMToHost(value_buffer, std::span{sampled_values});
-    ggems::ocl::ReadSVMToHost(next_word_buffer, std::span{next_words});
+      ggems::ocl::ReadSVMToHost(sample_buffer,
+                                std::span<std::byte>{sample_state});
+      ggems::ocl::ReadSVMToHost(reference_buffer,
+                                std::span<std::byte>{reference_state});
+      ggems::ocl::ReadSVMToHost(position_buffer, std::span{sampled_positions});
+      ggems::ocl::ReadSVMToHost(direction_buffer,
+                                std::span{sampled_directions});
+      ggems::ocl::ReadSVMToHost(value_buffer, std::span{sampled_values});
+      ggems::ocl::ReadSVMToHost(next_word_buffer, std::span{next_words});
 
-    EXPECT_EQ(sample_state, reference_state);
-    EXPECT_EQ(next_words[0U], next_words[1U]);
-    for (std::size_t axis = 0U; axis < 3U; ++axis) {
-      EXPECT_EQ(sampled_positions[axis], sampled_positions[axis + 3U]);
-      EXPECT_EQ(std::bit_cast<std::uint32_t>(sampled_directions[axis]),
-                std::bit_cast<std::uint32_t>(sampled_directions[axis + 3U]));
+      EXPECT_EQ(sample_state, reference_state);
+      EXPECT_EQ(next_words[0U], next_words[1U]);
+      for (std::size_t axis = 0U; axis < 3U; ++axis) {
+        EXPECT_EQ(sampled_positions[axis], sampled_positions[axis + 3U]);
+        EXPECT_EQ(std::bit_cast<std::uint32_t>(sampled_directions[axis]),
+                  std::bit_cast<std::uint32_t>(sampled_directions[axis + 3U]));
+      }
+      EXPECT_EQ(sampled_values[0U], sampled_values[1U]);
+      EXPECT_EQ(sampled_values[2U], sampled_values[3U]);
+      EXPECT_EQ(sampled_values[4U], emission.particle_type);
+      EXPECT_GE(sampled_values[0U], source_record.time_start_ps);
+      EXPECT_LT(sampled_values[0U], source_record.time_stop_ps);
     }
-    EXPECT_EQ(sampled_values[0U], sampled_values[1U]);
-    EXPECT_EQ(sampled_values[2U], sampled_values[3U]);
-    EXPECT_GE(sampled_values[0U], source_record.time_start_ps);
-    EXPECT_LT(sampled_values[0U], source_record.time_stop_ps);
   }
 }

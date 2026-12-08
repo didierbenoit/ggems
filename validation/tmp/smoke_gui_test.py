@@ -2,7 +2,7 @@ import ggems
 
 ggems.set_detail_level(4)
 # ggems.start("term")
-ggems.start("gui")  # GUI
+ggems.start("gui")
 
 try:
     # --------------------------------------------------------------------------
@@ -15,22 +15,25 @@ try:
     random = ggems.rndm.GGEMSRandom().set_engine("Philox").set_seed(7777777)
 
     # --------------------------------------------------------------------------
-    source = (
-        ggems.source.GGEMSSource()
-        .set_particle("Aionino")
-        .set_energy(511.0, "keV")
-        .set_primary_count(1_000)
-        # .set_emission_cylinder(2.0 * 150.0, 500.0, "mm")
-        .set_position(0.0, 0.0, 0.0, "mm")
-        .set_angular_isotropic()
-    )
+    ggems.radionuclide.available()
+    f18 = ggems.radionuclide.load("F-18")
+    f18.verbose()
 
     # --------------------------------------------------------------------------
-    observer = (  # GUI
-        ggems.observer.GGEMSTransportObserver()
-        .enable()
-        .capture_first_primaries(512)  # GUI
-    )  # GUI
+    pet_source = (
+        ggems.source.GGEMSSource()
+        .set_emission_point()
+        .set_position(0.0, 0.0, 0.0, "mm")
+        .set_angular_isotropic()
+        .set_radionuclide(f18, 5.0, "MBq", 0.0, "s")
+        .set_particle_override("Aionino")
+    )
+    pet_source.verbose()
+
+    # --------------------------------------------------------------------------
+    observer = (
+        ggems.observer.GGEMSTransportObserver().enable().capture_first_primaries(1_024)
+    )
 
     # --------------------------------------------------------------------------
     world = ggems.geometry.GGEMSWorld("PET/XCAT World")
@@ -61,45 +64,34 @@ try:
     gantry.circular_repeater(block, count=56, axis="Z")
 
     # --------------------------------------------------------------------------
-    # phantom = ggems.geometry.GGEMSTubs()
-    # phantom.set_radii(150.0, 0.0, "mm")
-    # phantom.set_length(500.0, "mm")
-    # phantom.set_material("Water")
-    # phantom.set_color(ggems.colors.blue_babyblue)
-
-    xcat = ggems.geometry.GGEMSVoxelizedVolume(
-        "XCAT Phantom", "validation/tmp/xcat.mhd", "validation/tmp/xcat_materials.txt"
-    )
-    xcat.set_position(0.0, 0.0, 0.0, "mm")
-    xcat.set_rotation(0.0, 0.0, 0.0, "deg")
+    # xcat = ggems.geometry.GGEMSVoxelizedVolume(
+    #    "XCAT Phantom", "validation/tmp/xcat.mhd", "validation/tmp/xcat_materials.txt"
+    # )
+    # xcat.set_position(0.0, 0.0, 0.0, "mm")
+    # xcat.set_rotation(0.0, 0.0, 0.0, "deg")
 
     # --------------------------------------------------------------------------
-    # world.add_volume(phantom)
-    world.add_volume(xcat)
+    # world.add_volume(xcat)
     world.add_volume(gantry)
 
     # --------------------------------------------------------------------------
     run = ggems.run.GGEMSRun()
     run.set_world(world)
     run.set_random(random)
-    run.add_source(source)
-    run.set_observer(observer)  # GUI
-    # run.set_time(0.0, 1.0, 1.0, "s")
+    run.add_source(pet_source)
+    run.set_observer(observer)
+    run.set_time(0.0, 10.0, 1.0, "s")
     run.initialize()
-    run.run()
 
     # --------------------------------------------------------------------------
+    gui = ggems.gui.GGEMSGuiApplication()
+    gui.set_vulkan_device(0)
 
-    gui = ggems.gui.GGEMSGuiApplication()  # GUI
-    gui.set_vulkan_device("Intel(R) Graphics")
-    # gui.set_vulkan_device(0)  # GUI
-    gui.initialize()  # GUI
+    for _ in range(10):
+        run.run()
+        gui.capture_run(run)
 
-    gui.submit_last_run_source_snapshot(run)  # GUI
-    gui.submit_particle_traces_from_observer(observer)  # GUI
-
-    gui.submit_run_geometry(run)  # GUI
-    gui.run()  # GUI
+    gui.show()
 
 finally:
     ggems.stop()

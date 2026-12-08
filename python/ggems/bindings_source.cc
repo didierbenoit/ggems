@@ -79,8 +79,8 @@ Source-configuration methods return the same object, so calls can be chained.
 
 CountDriven sources use set_primary_count(), set_particle(), and one of the
 energy-distribution methods. ActivityDriven sources use set_radionuclide();
-particle type, emission energy, and primary population are then provided by the
-radionuclide definition and the configured GGEMSRun time window.
+the radionuclide and run window determine emission energies and populations.
+set_particle_override("Aionino") selects diagnostic geometry transport.
 
 Example:
     source = (
@@ -396,7 +396,8 @@ Example:
       },
       R"doc(Configure an ActivityDriven source from a radionuclide definition.
 
-The radionuclide supplies the emitted particle and energy distributions.
+The radionuclide supplies the emission groups and energy distributions.
+Calling this method clears any diagnostic particle override.
 Activity is specified at reference_time. ActivityDriven sources require a
 non-empty GGEMSRun time schedule, and reference_time must not be later than the
 configured run start time.
@@ -418,6 +419,25 @@ Example:
       py::arg("radionuclide"), py::arg("activity"),
       py::arg("activity_unit") = "Bq", py::arg("reference_time") = 0.0,
       py::arg("time_unit") = "s", py::return_value_policy::reference_internal)
+
+    .def(
+      "set_particle_override",
+      [](GGEMSSource &self, std::string const &particle_name) -> GGEMSSource & {
+        return self.SetParticleOverride(
+          ggems::core::particles::ParseParticleType(particle_name));
+      },
+      R"doc(Emit diagnostic Aionino primaries from each radionuclide group.
+
+Call after set_radionuclide() and before run.initialize(). The activity,
+emission populations, energy distributions, and birth times are preserved.
+
+Args:
+    particle: Aionino or its supported alias (case-insensitive).
+
+Returns:
+    GGEMSSource: This source, allowing chained configuration.
+)doc",
+      py::arg("particle"), py::return_value_policy::reference_internal)
 
     .def(
       "set_particle",
@@ -661,13 +681,14 @@ Example:
             "<GGEMSSource type={} population=ActivityDriven "
             "radionuclide={} activity_Bq={} reference_time_ps={} "
             "emission_count={} emission_geometry={} "
-            "angular_distribution={}>",
+            "angular_distribution={}{}>",
             record.source_type, radionuclide.GetCanonicalName(),
             *ggems::units::ConvertTo(configuration.activity_at_reference_time,
                                      "Bq"),
             configuration.reference_time_ps, radionuclide.GetEmissions().size(),
             ggems::core::sources::ToLongName(geometry_type),
-            ggems::core::sources::ToLongName(angular_type));
+            ggems::core::sources::ToLongName(angular_type),
+            configuration.aionino_override ? " particle_override=Aionino" : "");
         }
 
         auto const record = source.BuildRecord();

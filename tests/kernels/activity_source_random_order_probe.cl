@@ -103,6 +103,7 @@ __kernel void activity_source_random_order_probe(
   sampled_values[1] = reference_time;
   sampled_values[2] = particle.energy_micro_eV;
   sampled_values[3] = reference_energy;
+  sampled_values[4] = particle.particle_type;
 
   next_words[0] = GGEMS_RndmUInt32(sample_states, 0U);
   next_words[1] = GGEMS_RndmUInt32(reference_states, 0U);

@@ -53,6 +53,7 @@
 #include "GGEMS/units/GGEMSAngularUnits.hh"
 #include "GGEMS/units/GGEMSUnitFormatting.hh"
 #include "GGEMS/radioactivity/GGEMSRadionuclideDefinition.hh"
+#include "GGEMS/radioactivity/GGEMSRadionuclideEmission.hh"
 
 namespace ggems::core::sources {
 
@@ -272,12 +273,13 @@ auto DescribeSource(GGEMSSource const &source) -> std::string {
   auto const &radionuclide = *configuration.radionuclide;
 
   return std::format(
-    "Type: {} | Population: ActivityDriven | Radionuclide: {} | "
+    "Type: {} | Population: ActivityDriven | Radionuclide: {}{} | "
     "Activity at reference time: {} | Reference time: {} | "
     "Emission count: {} | {} | {} | Position: ({}, {}, {}) | "
     "Axis Z: ({}, {}, {})",
     ToLongName(FromKernelSourceType(source_record.source_type)),
     radionuclide.GetCanonicalName(),
+    configuration.aionino_override ? " | Particle override: Aionino" : "",
     ggems::units::HumanReadable(configuration.activity_at_reference_time),
     ggems::units::HumanReadable(
       ggems::units::TimePoint{.value = configuration.reference_time_ps}),
@@ -358,7 +360,9 @@ auto DescribeSourceRunSlot(std::size_t source_index,
     auto const &range = ranges[source_index];
     auto const &emission_records = snapshot.GetEmissionRecords();
     auto const &group_ranges = snapshot.GetGroupRanges();
-    auto const &definitions = snapshot.GetRadionuclideDefinitions();
+    auto const &definition =
+      *snapshot.GetRadionuclideDefinitions()[source_index];
+    auto const originals = definition.GetEmissions();
 
     std::string groups;
     for (std::uint32_t offset = 0U; offset < population.emission_count;
@@ -371,23 +375,35 @@ auto DescribeSourceRunSlot(std::size_t source_index,
         groups += "; ";
       }
 
+      auto const original = originals[offset].GetParticleType();
+      auto const effective =
+        particles::FromKernelParticleType(emission.particle_type);
+
+      groups += std::format("#{} {}", offset, particles::ToLongName(original));
+
+      if (original != effective) {
+        groups += std::format(" -> {}", particles::ToLongName(effective));
+      }
+
       groups +=
-        std::format("#{} {} count={}", offset,
-                    particles::ToLongName(particles::FromKernelParticleType(
-                      emission.particle_type)),
-                    group_ranges[emission_index].primary_count);
+        std::format(" count={}", group_ranges[emission_index].primary_count);
     }
 
     return std::format(
       "Source slot: {} | Projection primary begin: {} | Type: {} | "
-      "Population: ActivityDriven | Radionuclide: {} | Primary count: {} | "
+      "Population: ActivityDriven | Radionuclide: {}{} | Primary count: {} | "
       "Emission groups: {} [{}] | {} | {} | {} | Position: ({}, {}, {}) | "
       "Axis Z: ({}, {}, {})",
       source_index, range.projection_primary_begin,
       ToLongName(FromKernelSourceType(record.source_type)),
-      definitions[source_index]->GetCanonicalName(), range.primary_count,
-      population.emission_count, groups, DescribeEmission(record),
-      DescribeAngularDistribution(record), DescribeTime(record),
+      definition.GetCanonicalName(),
+      record.emitted_particle_type ==
+          particles::ToKernelParticleType(particles::GGEMSParticleType::Aionino)
+        ? " | Particle override: Aionino"
+        : "",
+      range.primary_count, population.emission_count, groups,
+      DescribeEmission(record), DescribeAngularDistribution(record),
+      DescribeTime(record),
       ggems::units::HumanReadableSignedLength(record.position_x_pm),
       ggems::units::HumanReadableSignedLength(record.position_y_pm),
       ggems::units::HumanReadableSignedLength(record.position_z_pm),

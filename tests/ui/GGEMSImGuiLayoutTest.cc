@@ -37,7 +37,18 @@
 #include <imgui.h>
 #include <imgui_internal.h>
 
+#include "GGEMS/GGEMSTimeWindow.hh"
 #include "GGEMS/logging/GGEMSOutputState.hh"
+#include "GGEMS/particles/GGEMSParticleTypes.hh"
+#include "GGEMS/radioactivity/GGEMSRadionuclideDefinition.hh"
+#include "GGEMS/radioactivity/builtins/GGEMSBuiltInRadionuclides.hh"
+#include "GGEMS/random/GGEMSRandom.hh"
+#include "GGEMS/sources/GGEMSSource.hh"
+#include "GGEMS/sources/GGEMSSourceDescription.hh"
+#include "GGEMS/sources/GGEMSSourcePopulationPlan.hh"
+#include "GGEMS/sources/GGEMSSourceRunSnapshot.hh"
+#include "GGEMS/ui/detail/GGEMSImGuiPanels.hh"
+#include "GGEMS/units/GGEMSActivityUnits.hh"
 #include "GGEMS/ui/detail/GGEMSDeviceStatus.hh"
 #include "GGEMS/ui/detail/GGEMSImGuiLayer.hh"
 #include "GGEMS/ui/detail/GGEMSImGuiLayout.hh"
@@ -458,6 +469,60 @@ TEST_F(GGEMSImGuiLayout, ViewResetLayoutRebuildsTabsAndPanelVisibility) {
   EXPECT_FALSE(workbench_.show_inspector_panel);
   ExpectSelectedTab(detail::k_status_window_name);
   ExpectSelectedTab(detail::k_source_window_name);
+}
+
+TEST_F(GGEMSImGuiLayout, SourcePanelShowsSelectedSnapshotOverride) {
+  using namespace ggems::core;
+  using namespace ggems::units;
+  auto source = std::make_shared<sources::GGEMSSource>();
+  source->SetRadionuclide(
+    std::make_shared<radioactivity::GGEMSRadionuclideDefinition const>(
+      radioactivity::builtins::BuildF18Radionuclide()),
+    1_Bq, 0U);
+  std::array const slots{source};
+  sources::GGEMSSourcePopulationPlanner planner{slots, random::GGEMSRandom{}};
+  auto const snapshot =
+    [&](GGEMSTimeWindow window) -> sources::GGEMSSourceRunSnapshot {
+    auto candidate = planner.BuildCandidate(window);
+    return sources::BuildSourceRunSnapshot(
+      slots, sources::BuildSourceConfigurationSnapshot(slots),
+      candidate.GetPlan());
+  };
+  auto const first = snapshot({.start_ps = 0U, .stop_ps = 1'000U});
+  source->SetParticleOverride(particles::GGEMSParticleType::Aionino);
+  auto const second = snapshot({.start_ps = 1'000U, .stop_ps = 2'000U});
+
+  Settle();
+  auto const draw =
+    [&](sources::GGEMSSourceRunSnapshot const &selected) -> std::string {
+    ImGui::NewFrame();
+    ImGui::LogToBuffer();
+    detail::BuildSourcePanel(workbench_.show_source_panel, workbench_,
+                             &selected);
+    std::string text = ImGui::GetCurrentContext()->LogBuffer.c_str();
+    ImGui::LogFinish();
+    ImGui::Render();
+    return text;
+  };
+  auto const ordinary = draw(first);
+  EXPECT_NE(ordinary.find("ActivityDriven - F-18"), std::string::npos);
+  EXPECT_EQ(ordinary.find("Particle override:"), std::string::npos);
+  EXPECT_EQ(ordinary.find(" -> Aionino"), std::string::npos);
+  auto const overridden = draw(second);
+  auto const description = sources::DescribeSourceRunSlot(0U, second);
+  for (auto const *field : {
+         "Radionuclide: F-18",
+         "Particle override: Aionino",
+         "Positron -> Aionino",
+         "Gamma -> Aionino",
+       }) {
+    EXPECT_NE(overridden.find(field), std::string::npos) << field;
+    EXPECT_NE(description.find(field), std::string::npos) << field;
+  }
+  EXPECT_NE(overridden.find("ActivityDriven - F-18"), std::string::npos);
+  EXPECT_NE(overridden.find("Time window: [1.000 ns, 2.000 ns)"),
+            std::string::npos);
+  EXPECT_NE(overridden.find("Energy distribution: Mono"), std::string::npos);
 }
 
 } // namespace

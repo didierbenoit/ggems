@@ -89,7 +89,10 @@ struct GGEMSSourceRecord {
    */
   std::uint32_t source_type{ToKernelSourceType(GGEMSSourceType::Analytic)};
 
-  /*! \brief Count-driven particle kind; Unknown for activity-driven sources. */
+  /*!
+   * \brief Count-driven species, or the activity-driven override (default
+   * Unknown).
+   */
   std::uint32_t emitted_particle_type{
     particles::ToKernelParticleType(particles::GGEMSParticleType::Gamma)};
 
