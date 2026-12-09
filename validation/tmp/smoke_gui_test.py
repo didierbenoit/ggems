@@ -1,14 +1,14 @@
 import ggems
 
 ggems.set_detail_level(4)
-# ggems.start("term")
-ggems.start("gui")
+ggems.start("term")
+# ggems.start("gui")
 
 try:
     # --------------------------------------------------------------------------
     opencl = ggems.opencl.GGEMSOpenCL()
     opencl.set_worker_count(1048576)
-    opencl.select_devices("0")
+    opencl.select_devices("1")
     opencl.initialize()
 
     # --------------------------------------------------------------------------
@@ -25,15 +25,15 @@ try:
         .set_emission_point()
         .set_position(0.0, 0.0, 0.0, "mm")
         .set_angular_isotropic()
-        .set_radionuclide(f18, 5.0, "MBq", 0.0, "s")
+        .set_radionuclide(f18, 10.0, "MBq", 0.0, "s")
         .set_particle_override("Aionino")
     )
     pet_source.verbose()
 
     # --------------------------------------------------------------------------
-    observer = (
-        ggems.observer.GGEMSTransportObserver().enable().capture_first_primaries(1_024)
-    )
+    # observer = (
+    #    ggems.observer.GGEMSTransportObserver().enable().capture_first_primaries(1_024)
+    # )
 
     # --------------------------------------------------------------------------
     world = ggems.geometry.GGEMSWorld("PET/XCAT World")
@@ -79,19 +79,19 @@ try:
     run.set_world(world)
     run.set_random(random)
     run.add_source(pet_source)
-    run.set_observer(observer)
-    run.set_time(0.0, 10.0, 1.0, "s")
+    # run.set_observer(observer)
+    run.set_time(0.0, 1.0, 1.0, "s")
     run.initialize()
 
     # --------------------------------------------------------------------------
-    gui = ggems.gui.GGEMSGuiApplication()
-    gui.set_vulkan_device(0)
+    # gui = ggems.gui.GGEMSGuiApplication()
+    # gui.set_vulkan_device(0)
 
-    for _ in range(10):
+    for _ in range(1):
         run.run()
-        gui.capture_run(run)
+        # gui.capture_run(run)
 
-    gui.show()
+    # gui.show()
 
 finally:
     ggems.stop()
