@@ -45,37 +45,29 @@
 #endif
 
 /*!
- * \brief Tests whether the query point lies in the closed occurrence bounds.
- *
- * \param[in] occurrence Analytical descriptor with bounds in global pm.
- * \param[in] position Current global position in pm.
- * \return Nonzero if the point is an analytical candidate.
+ * \brief Selects candidates from closed World-space point or ray bounds.
+ * \param[in] minimum Lower global FP32 corner in pm.
+ * \param[in] maximum Upper global FP32 corner in pm.
+ * \param[in] position Current global ray origin or query point in pm.
+ * \param[in] direction Current global direction for a ray query.
+ * \param[in] ray Nonzero for a forward ray, zero for a point.
+ * \return Nonzero when the closed bounds retain this candidate.
  */
-static inline int GGEMS_OccurrencePointInBounds(
-  __global GGEMSAnalyticOccurrenceRecord const *occurrence, float3 position) {
-  return all(position >= vload3(0, occurrence->minimum_pm)) &&
-         all(position <= vload3(0, occurrence->maximum_pm));
-}
+static inline int GGEMS_OccurrenceMeetsBounds(__global float const *minimum,
+                                              __global float const *maximum,
+                                              float3 position, float3 direction,
+                                              uint ray) {
+  if (ray == 0U) {
+    return all(position >= vload3(0, minimum)) &&
+           all(position <= vload3(0, maximum));
+  }
 
-/*!
- * \brief Tests the forward ray against the closed occurrence bounds.
- *
- * An uncertain slab retains the candidate unless another slab excludes it.
- *
- * \param[in] occurrence Analytical descriptor with bounds in global pm.
- * \param[in] position Current global ray origin in pm.
- * \param[in] direction Current global ray direction.
- * \return Zero when the slabs exclude the ray from this occurrence.
- */
-static inline int GGEMS_OccurrenceRayMeetsBounds(
-  __global GGEMSAnalyticOccurrenceRecord const *occurrence, float3 position,
-  float3 direction) {
   float near_parameter = 0.0f;
   float far_parameter = INFINITY;
 
   for (uint axis = 0U; axis < 3U; ++axis) {
-    float const low = occurrence->minimum_pm[axis];
-    float const high = occurrence->maximum_pm[axis];
+    float const low = minimum[axis];
+    float const high = maximum[axis];
     float const p = position[axis];
     float const d = direction[axis];
 
@@ -112,9 +104,153 @@ static inline int GGEMS_OccurrenceRayMeetsBounds(
 }
 
 /*!
- * \brief Resolves an occurrence's auxiliary view in the immutable scene buffer.
+ *\brief Enumerates the candidates of one immediate physical sibling
+ * collection.
+ */
+typedef struct GGEMSOccurrenceScan {
+  /*! \brief Next physical sibling on the linear path, or zero. */
+  uint sibling;
+
+  /*! \brief Required physical candidate pending ahead of the indexed search. */
+  uint required;
+
+  /*!
+   * \brief Pending node byte offsets. Median splits of a uint count reach four
+   * IDs in at most 30 splits, so current node plus deferred siblings fit.
+   */
+  uint pending[31];
+
+  /*! \brief Number of pending node offsets. */
+  uint pending_count;
+
+  /*! \brief Byte offset of the next physical ID in the current leaf. */
+  uint reference_offset;
+
+  /*! \brief Number of physical IDs left in the current leaf. */
+  uint remaining;
+} GGEMSOccurrenceScan;
+
+/*!
+ * \brief Starts the prepared sibling search for a single point or ray.
+ * \param[out] scan Query-local traversal state.
+ * \param[in] occurrences Physical descriptors at the auxiliary buffer start.
+ * \param[in] first_child First physical sibling, or zero for an empty list.
+ * \param[in] required Direct physical child required even outside its bounds.
+ * \return Nonzero for an indexed collection, zero for a linear collection.
+ */
+static inline uint
+GGEMS_OccurrenceBegin(GGEMSOccurrenceScan *scan,
+                      __global GGEMSAnalyticOccurrenceRecord const *occurrences,
+                      uint first_child, uint required) {
+  uint const root =
+    first_child == 0U ? 0U : occurrences[first_child - 1U].sibling_bvh_offset;
+  scan->sibling = root == 0U ? first_child : 0U;
+  scan->required =
+    root != 0U && required != 0U &&
+        occurrences[required - 1U].family == GGEMS_OCCURRENCE_ANALYTIC
+      ? required
+      : 0U;
+  scan->pending_count = root != 0U;
+  scan->pending[0] = root;
+  scan->remaining = 0U;
+
+  return root != 0U;
+}
+
+/*!
+ * \brief Returns the next eligible physical ID from the sibling list or BVH.
+ * \param[in,out] scan Query-local stack and leaf progress.
+ * \param[in] occurrences Physical descriptors at the auxiliary buffer start.
+ * \param[in] position Global position in FP32 pm.
+ * \param[in] direction Current global direction.
+ * \param[in] ray Nonzero for forward ray entry, zero for point location.
+ * \param[in] excluded Departed physical branch excluded from location.
+ * \param[in] required Certified or continuing child supplied to the scan.
+ * \return A retained physical ID, or zero at the end of the search.
+ */
+static inline uint
+GGEMS_OccurrenceNext(GGEMSOccurrenceScan *scan,
+                     __global GGEMSAnalyticOccurrenceRecord const *occurrences,
+                     float3 position, float3 direction, uint ray, uint excluded,
+                     uint required) {
+  if (scan->required != 0U) {
+    scan->required = 0U;
+    return required;
+  }
+
+  __global uchar const *bytes = (__global uchar const *)occurrences;
+
+  for (;;) {
+    uint child;
+    if (scan->sibling != 0U) {
+      child = scan->sibling;
+      __global GGEMSAnalyticOccurrenceRecord const *occurrence =
+        &occurrences[child - 1U];
+
+      scan->sibling = occurrence->next_sibling_id;
+
+      if (child == excluded ||
+          occurrence->family == GGEMS_OCCURRENCE_VOXELIZED) {
+        continue;
+      }
+
+      if (child == required ||
+          occurrence->family != GGEMS_OCCURRENCE_ANALYTIC) {
+        return child;
+      }
+    } else {
+      while (scan->remaining == 0U) {
+        if (scan->pending_count == 0U) {
+          return 0U;
+        }
+
+        uint const offset = scan->pending[--scan->pending_count];
+
+        __global GGEMSAnalyticBVHNode const *node =
+          (__global GGEMSAnalyticBVHNode const *)(bytes + offset);
+
+        if (!GGEMS_OccurrenceMeetsBounds(node->minimum_pm, node->maximum_pm,
+                                         position, direction, ray)) {
+          continue;
+        }
+
+        if (node->count == 0U) {
+          scan->pending[scan->pending_count++] =
+            node->first_offset + (uint)sizeof(GGEMSAnalyticBVHNode);
+          scan->pending[scan->pending_count++] = node->first_offset;
+        } else {
+          scan->reference_offset = node->first_offset;
+          scan->remaining = node->count;
+        }
+      }
+
+      child = *(__global uint const *)(bytes + scan->reference_offset);
+
+      scan->reference_offset += (uint)sizeof(uint);
+
+      --scan->remaining;
+
+      if (child == excluded || child == required) {
+        continue;
+      }
+    }
+
+    __global GGEMSAnalyticOccurrenceRecord const *occurrence =
+      &occurrences[child - 1U];
+    if (GGEMS_OccurrenceMeetsBounds(occurrence->minimum_pm,
+                                    occurrence->maximum_pm, position, direction,
+                                    ray)) {
+      return child;
+    }
+  }
+}
+
+/*!
+ * \brief Resolves an occurrence's auxiliary view in the immutable scene
+ * buffer.
  * \param[in] auxiliary Multi-volume buffer beginning with occurrence records.
- * \param[in] occurrence Descriptor with an aligned byte offset in that buffer.
+ * \param[in] occurrence Descriptor with an aligned byte offset in that
+ * buffer.
  * \return Global family-specific view valid for the immutable scene lifetime.
  */
 static inline __global void const *GGEMS_OccurrenceAuxiliary(
@@ -190,11 +326,12 @@ static inline uint GGEMS_OccurrenceVolumeBoundary(
 }
 
 /*!
- * \brief Finds the unique directional owner among a small sibling collection.
+ * \brief Finds the unique directional owner among independent World children.
  *
- * Existing N1 predicates apply their closed surface bands and strict contracted
- * interiors. Two qualifying siblings are ambiguous and fail; insertion order
- * does not provide an overlap priority. The ray is already World-validated.
+ * Existing N1 predicates apply their closed surface bands and strict
+ * contracted interiors. Two qualifying siblings are ambiguous and fail;
+ * insertion order does not provide an overlap priority. The ray is already
+ * World-validated.
  * \param[in] volumes Immutable evaluated analytical records.
  * \param[in] auxiliary Global descriptors, family-specific views and assets.
  * \param[in] count Number of physical descriptors; voxelized entries are
@@ -205,7 +342,8 @@ static inline uint GGEMS_OccurrenceVolumeBoundary(
  * World.
  * \param[out] owner Packed forward VolumeID/MaterialID, World if none
  * qualifies.
- * \return Resolved, or unresolved for ambiguous ownership or predicate failure.
+ * \return Resolved, or unresolved for ambiguous ownership or predicate
+ * failure.
  */
 static /*! \cond */ __attribute__((noinline)) /*! \endcond */ uint
 GGEMS_OccurrenceLocate(__global GGEMSAnalyticVolumeRecord const *volumes,
@@ -217,21 +355,15 @@ GGEMS_OccurrenceLocate(__global GGEMSAnalyticVolumeRecord const *volumes,
 
   *owner = ((ulong)GGEMS_VOLUME_ID_WORLD << 32U) | GGEMS_MATERIAL_ID_WORLD;
 
-  for (uint index = 0U; index < count; ++index) {
-    if (index + 1U == excluded_volume ||
-        occurrences[index].family == GGEMS_OCCURRENCE_VOXELIZED) {
-      continue;
-    }
-
-    if (occurrences[index].family == GGEMS_OCCURRENCE_ANALYTIC &&
-        !GGEMS_OccurrencePointInBounds(&occurrences[index], position)) {
-      continue;
-    }
-
+  GGEMSOccurrenceScan scan;
+  GGEMS_OccurrenceBegin(&scan, occurrences, count != 0U ? 1U : 0U, 0U);
+  uint child;
+  while ((child = GGEMS_OccurrenceNext(&scan, occurrences, position, direction,
+                                       0U, excluded_volume, 0U)) != 0U) {
     ulong candidate;
     uint const status =
-      GGEMS_OccurrenceLocateVolume(volumes, auxiliary, &occurrences[index],
-                                   index + 1U, position, direction, &candidate);
+      GGEMS_OccurrenceLocateVolume(volumes, auxiliary, &occurrences[child - 1U],
+                                   child, position, direction, &candidate);
 
     if (status != GGEMS_NAVIGATION_RESOLVED) {
       return status;
@@ -258,7 +390,8 @@ GGEMS_OccurrenceLocate(__global GGEMSAnalyticVolumeRecord const *volumes,
  * Separately observable World gaps must lie outside neighboring closed bands;
  * sub-band nominal gaps are not certified as distinct material segments.
  * World-owned rays compare independent N1 queries seeded from the World exit.
- * No candidate partition or classification displacement becomes physical path.
+ * No candidate partition or classification displacement becomes physical
+ * path.
  * \param[in] world Immutable World and occurrence count.
  * \param[in] volumes Immutable evaluated analytical records.
  * \param[in] auxiliary Descriptors, poses, and shared geometry assets.
@@ -322,24 +455,24 @@ GGEMS_OccurrenceFindBoundary(__global GGEMSWorldRecord const *world,
     return status;
   }
 
-  for (uint index = 0U; index < world->occurrence_count; ++index) {
-    if (occurrences[index].family == GGEMS_OCCURRENCE_VOXELIZED) {
-      continue;
-    }
+  uint const required =
+    last_event == GGEMS_NAVIGATION_EVENT_VOLUME_EXIT ? previous_volume : 0U;
 
-    if (occurrences[index].family == GGEMS_OCCURRENCE_ANALYTIC &&
-        !(index + 1U == previous_volume &&
-          last_event == GGEMS_NAVIGATION_EVENT_VOLUME_EXIT) &&
-        !GGEMS_OccurrenceRayMeetsBounds(&occurrences[index], position,
-                                        direction)) {
-      continue;
-    }
+  GGEMSOccurrenceScan scan;
 
+  uint const indexed = GGEMS_OccurrenceBegin(
+    &scan, occurrences, world->occurrence_count != 0U ? 1U : 0U, required);
+
+  uint ambiguous_entry = 0U;
+  uint child;
+
+  while ((child = GGEMS_OccurrenceNext(&scan, occurrences, position, direction,
+                                       1U, 0U, required)) != 0U) {
     GGEMSBoundaryWitness candidate = world_exit;
     status = GGEMS_OccurrenceVolumeBoundary(
-      volumes, auxiliary, &occurrences[index], index + 1U, position, direction,
+      volumes, auxiliary, &occurrences[child - 1U], child, position, direction,
       GGEMS_VOLUME_ID_WORLD,
-      index + 1U == previous_volume ? last_event : GGEMS_NAVIGATION_EVENT_NONE,
+      child == previous_volume ? last_event : GGEMS_NAVIGATION_EVENT_NONE,
       &candidate);
 
     if (status != GGEMS_NAVIGATION_RESOLVED) {
@@ -349,31 +482,40 @@ GGEMS_OccurrenceFindBoundary(__global GGEMSWorldRecord const *world,
     if (candidate.event == GGEMS_NAVIGATION_EVENT_VOLUME_ENTRY) {
       if (candidate.parameter < result->parameter) {
         *result = candidate;
+        ambiguous_entry = 0U;
       } else if (candidate.parameter == result->parameter &&
                  result->event == GGEMS_NAVIGATION_EVENT_VOLUME_ENTRY) {
-        return GGEMS_NAVIGATION_UNRESOLVED;
+        if (indexed == 0U) {
+          return GGEMS_NAVIGATION_UNRESOLVED;
+        }
+        // A later subtree may still contain a strictly nearer physical entry.
+        ambiguous_entry = 1U;
       }
     }
   }
 
-  return GGEMS_NAVIGATION_RESOLVED;
+  return ambiguous_entry != 0U ? GGEMS_NAVIGATION_UNRESOLVED
+                               : GGEMS_NAVIGATION_RESOLVED;
 }
 
 /*!
- * \brief Tests membership in a host-validated physical parent chain.
+ * \brief Finds the direct child on a departing volume's bounded parent chain.
  * \param[in] occurrences Immutable descriptors with at most four levels.
- * \param[in] ancestor Nonzero candidate VolumeID.
- * \param[in] volume Leaf VolumeID, or World to represent an empty chain.
- * \return Nonzero when ancestor equals volume or one of its physical parents.
+ * \param[in] parent Container whose daughters supply the entry candidates.
+ * \param[in] volume Prior departure VolumeID, or World for an empty chain.
+ * \return The child requiring exit continuation, or zero outside this branch.
  */
-static inline uint GGEMS_HierarchyIsAncestor(
-  __global GGEMSAnalyticOccurrenceRecord const *occurrences, uint ancestor,
+static inline uint GGEMS_HierarchyDepartedChild(
+  __global GGEMSAnalyticOccurrenceRecord const *occurrences, uint parent,
   uint volume) {
   while (volume != GGEMS_VOLUME_ID_WORLD) {
-    if (volume == ancestor) {
-      return 1U;
+    uint const mother = occurrences[volume - 1U].parent_volume_id;
+
+    if (mother == parent) {
+      return volume;
     }
-    volume = occurrences[volume - 1U].parent_volume_id;
+
+    volume = mother;
   }
 
   return 0U;
@@ -382,21 +524,23 @@ static inline uint GGEMS_HierarchyIsAncestor(
 /*!
  * \brief Descends through unique forward daughters of an active container.
  *
- * Only direct daughters are scanned at each admitted level. A missing daughter
- * leaves the container's material active; its descendants outside that support
- * are never visited. Multiple qualifying siblings fail without an order-based
- * priority. The host admits at most four physical levels and acyclic lists.
- * A certified entry supplies only that direct child's forward side; its
- * rounded endpoint does not re-prove the same crossing. All other daughters
- * and deeper descendants retain directional location.
+ * Only direct daughters are scanned at each admitted level. A missing
+ * daughter leaves the container's material active; its descendants outside
+ * that support are never visited. Multiple qualifying siblings fail without
+ * an order-based priority. The host admits at most four physical levels and
+ * acyclic lists. A certified entry supplies only that direct child's forward
+ * side; its rounded endpoint does not re-prove the same crossing. All other
+ * daughters and deeper descendants retain directional location.
  * \param[in] volumes Immutable evaluated records in insertion order.
- * \param[in] auxiliary Descriptors followed by global poses and shared assets.
+ * \param[in] auxiliary Descriptors followed by global poses and shared
+ * assets.
  * \param[in] position Global FP32 endpoint in pm; no displacement is applied.
  * \param[in] direction Actual stored straight-flight direction.
  * \param[in] excluded_volume Limiting departed branch, or World at birth.
  * \param[in] entering_owner Packed child VolumeID/MaterialID certified by a
  * selected finite, positive leaf entry, or packed World when absent. It is
- * considered only if its parent is reached without entering an excluded branch.
+ * considered only if its parent is reached without entering an excluded
+ * branch.
  * \param[in,out] owner Packed active container on input, deepest owner on
  * output.
  * \return Resolved, or unresolved for ambiguous ownership or leaf failure.
@@ -412,39 +556,41 @@ GGEMS_HierarchyDescend(__global GGEMSAnalyticVolumeRecord const *volumes,
 
   while (1) {
     ulong selected = *owner;
-    uint child = parent == GGEMS_VOLUME_ID_WORLD
-                   ? 1U
-                   : occurrences[parent - 1U].first_child_id;
 
-    while (child != 0U) {
-      __global GGEMSAnalyticOccurrenceRecord const *occurrence =
-        &occurrences[child - 1U];
+    uint const first_child = parent == GGEMS_VOLUME_ID_WORLD
+                               ? 1U
+                               : occurrences[parent - 1U].first_child_id;
+    uint const entering = (uint)(entering_owner >> 32U);
+    uint const required =
+      entering != 0U && entering != excluded_volume &&
+          occurrences[entering - 1U].parent_volume_id == parent
+        ? entering
+        : 0U;
 
-      if (child != excluded_volume &&
-          occurrence->family != GGEMS_OCCURRENCE_VOXELIZED &&
-          (child == (uint)(entering_owner >> 32U) ||
-           occurrence->family != GGEMS_OCCURRENCE_ANALYTIC ||
-           GGEMS_OccurrencePointInBounds(occurrence, position))) {
-        ulong candidate = entering_owner;
+    GGEMSOccurrenceScan scan;
 
-        if (child != (uint)(entering_owner >> 32U)) {
-          uint const status =
-            GGEMS_OccurrenceLocateVolume(volumes, auxiliary, occurrence, child,
-                                         position, direction, &candidate);
+    GGEMS_OccurrenceBegin(&scan, occurrences, first_child, required);
+    uint child;
 
-          if (status != GGEMS_NAVIGATION_RESOLVED) {
-            return status;
-          }
-        }
+    while (
+      (child = GGEMS_OccurrenceNext(&scan, occurrences, position, direction, 0U,
+                                    excluded_volume, required)) != 0U) {
+      ulong candidate = entering_owner;
 
-        if ((uint)(candidate >> 32U) != GGEMS_VOLUME_ID_WORLD) {
-          if ((uint)(selected >> 32U) != parent) {
-            return GGEMS_NAVIGATION_UNRESOLVED;
-          }
-          selected = candidate;
+      if (child != required) {
+        uint const status = GGEMS_OccurrenceLocateVolume(
+          volumes, auxiliary, &occurrences[child - 1U], child, position,
+          direction, &candidate);
+        if (status != GGEMS_NAVIGATION_RESOLVED) {
+          return status;
         }
       }
-      child = occurrence->next_sibling_id;
+      if ((uint)(candidate >> 32U) != GGEMS_VOLUME_ID_WORLD) {
+        if ((uint)(selected >> 32U) != parent) {
+          return GGEMS_NAVIGATION_UNRESOLVED;
+        }
+        selected = candidate;
+      }
     }
 
     if ((uint)(selected >> 32U) == parent) {
@@ -461,10 +607,11 @@ GGEMS_HierarchyDescend(__global GGEMSAnalyticVolumeRecord const *volumes,
  *
  * All active ancestors are checked, including when an entry root wins before
  * a coincident ancestor exit through FP32 rounding. The limiting exit is
- * authoritative even if its rounded endpoint still classifies inside its band.
- * Descending starts at the deepest surviving container, not always at World.
- * A selected positive entry retains its certified side only when descent
- * reaches its surviving parent; ancestor departures cannot be undone by it.
+ * authoritative even if its rounded endpoint still classifies inside its
+ * band. Descending starts at the deepest surviving container, not always at
+ * World. A selected positive entry retains its certified side only when
+ * descent reaches its surviving parent; ancestor departures cannot be undone
+ * by it.
  * \param[in] volumes Immutable analytical records.
  * \param[in] auxiliary Indexed hierarchy and immutable occurrence assets.
  * \param[in] position Prospective committed global FP32 endpoint in pm.
@@ -472,7 +619,8 @@ GGEMS_HierarchyDescend(__global GGEMSAnalyticVolumeRecord const *volumes,
  * \param[in] current_owner Accepted departure VolumeID.
  * \param[in] limiting_exit Occurrence whose exit won, or World for an entry.
  * \param[in] entering_owner Packed owner from a selected finite, positive
- * leaf entry, or packed World when absent; no endpoint displacement is implied.
+ * leaf entry, or packed World when absent; no endpoint displacement is
+ * implied.
  * \param[out] owner Packed deepest forward VolumeID and MaterialID.
  * \param[out] departed_branch Highest ancestor left, or World if none.
  * \return Resolved, or unresolved for a leaf failure or ambiguous siblings.
@@ -524,18 +672,20 @@ GGEMS_HierarchyArrival(__global GGEMSAnalyticVolumeRecord const *volumes,
  * Ordinary daughters are contained within their mothers. Only the current
  * owner supplies an exit; only its direct daughters supply entry candidates.
  * Infinite leaf bounds admit coincident surfaces without changing the leaf
- * predicates. Ancestors participate only in directional arrival classification,
- * so simultaneous hierarchy exits produce one proposal and one forward owner.
- * A uniquely nearest positive child entry retains its leaf-certified forward
- * side during arrival, without repeating its location at the rounded endpoint.
- * Equal minimum child entries are ambiguous; equality with the owner exit
- * retains that exit and its ordinary directional arrival classification.
+ * predicates. Ancestors participate only in directional arrival
+ * classification, so simultaneous hierarchy exits produce one proposal and
+ * one forward owner. A uniquely nearest positive child entry retains its
+ * leaf-certified forward side during arrival, without repeating its location
+ * at the rounded endpoint. Equal minimum child entries are ambiguous;
+ * equality with the owner exit retains that exit and its ordinary directional
+ * arrival classification.
  *
  * Features and gaps retain the existing automatic surface-band domain. No
  * ancestor distance query, alternative tolerance, or displacement is added.
  * \param[in] world Finite World bounds and validated hierarchy metadata.
  * \param[in] volumes Immutable evaluated analytical records.
- * \param[in] auxiliary Hierarchy descriptors, global poses, and shared assets.
+ * \param[in] auxiliary Hierarchy descriptors, global poses, and shared
+ * assets.
  * \param[in] position Global FP32 physical anchor in pm.
  * \param[in] direction Actual stored straight-flight direction.
  * \param[in] current_owner Accepted departure VolumeID.
@@ -592,35 +742,32 @@ GGEMS_HierarchyFindBoundary(__global GGEMSWorldRecord const *world,
   *result = boundary;
   uint limiting_exit = current_owner;
   uint ambiguous_entry = 0U;
-  uint child = current_owner == GGEMS_VOLUME_ID_WORLD
-                 ? 1U
-                 : occurrences[current_owner - 1U].first_child_id;
 
-  while (child != 0U) {
+  uint const first_child = current_owner == GGEMS_VOLUME_ID_WORLD
+                             ? 1U
+                             : occurrences[current_owner - 1U].first_child_id;
+
+  uint const required = last_event == GGEMS_NAVIGATION_EVENT_VOLUME_EXIT
+                          ? GGEMS_HierarchyDepartedChild(
+                              occurrences, current_owner, previous_volume)
+                          : 0U;
+  GGEMSOccurrenceScan scan;
+
+  GGEMS_OccurrenceBegin(&scan, occurrences, first_child, required);
+
+  uint child;
+  while ((child = GGEMS_OccurrenceNext(&scan, occurrences, position, direction,
+                                       1U, 0U, required)) != 0U) {
     __global GGEMSAnalyticOccurrenceRecord const *occurrence =
       &occurrences[child - 1U];
-
-    if (occurrence->family == GGEMS_OCCURRENCE_VOXELIZED) {
-      child = occurrence->next_sibling_id;
-      continue;
-    }
 
     GGEMSBoundaryWitness candidate = boundary;
 
     candidate.parameter = INFINITY;
 
-    uint const continuation =
-      last_event == GGEMS_NAVIGATION_EVENT_VOLUME_EXIT &&
-          GGEMS_HierarchyIsAncestor(occurrences, child, previous_volume) != 0U
-        ? GGEMS_NAVIGATION_EVENT_VOLUME_EXIT
-        : GGEMS_NAVIGATION_EVENT_NONE;
-
-    if (continuation == GGEMS_NAVIGATION_EVENT_NONE &&
-        occurrence->family == GGEMS_OCCURRENCE_ANALYTIC &&
-        !GGEMS_OccurrenceRayMeetsBounds(occurrence, position, direction)) {
-      child = occurrence->next_sibling_id;
-      continue;
-    }
+    uint const continuation = child == required
+                                ? GGEMS_NAVIGATION_EVENT_VOLUME_EXIT
+                                : GGEMS_NAVIGATION_EVENT_NONE;
 
     status = GGEMS_OccurrenceVolumeBoundary(
       volumes, auxiliary, occurrence, child, position, direction,
@@ -640,7 +787,6 @@ GGEMS_HierarchyFindBoundary(__global GGEMSWorldRecord const *world,
         ambiguous_entry = 1U;
       }
     }
-    child = occurrence->next_sibling_id;
   }
 
   if (ambiguous_entry != 0U) {
@@ -695,20 +841,24 @@ GGEMS_HierarchyFindBoundary(__global GGEMSWorldRecord const *world,
 }
 
 /*!
- * \brief Locates a birth in World or its unique physical owner across families.
+ * \brief Locates a birth in World or its unique physical owner across
+ * families.
  *
  * Analytical hierarchies retain their deepest directional owner. Voxelized
  * direct World children use forward cell ownership. Multiple
- * qualifying physical owners are unresolved, without insertion-order priority.
+ * qualifying physical owners are unresolved, without insertion-order
+ * priority.
  * \param[in] world World bounds, automatic band, and occurrence count.
  * \param[in] volumes Immutable analytical array, or one None record.
  * \param[in] auxiliary Single N1 view or multi-volume descriptors and assets.
  * \param[in] voxelized_volumes Immutable voxelized occurrence array.
- * \param[in] material_labels Concatenated compact local voxel material labels.
+ * \param[in] material_labels Concatenated compact local voxel material
+ * labels.
  * \param[in] material_palette Concatenated dense scene MaterialID palettes.
  * \param[in] position Global FP32 birth position in pm.
  * \param[in] direction Actual stored direction.
- * \param[in] excluded_volume Just-departed physical branch, or World at birth.
+ * \param[in] excluded_volume Just-departed physical branch, or World at
+ * birth.
  * \param[out] owner Packed VolumeID/MaterialID on success.
  * \param[out] cursor Private voxel continuation, invalid outside a grid.
  * \return Resolved, outside World, or unresolved.
@@ -790,7 +940,8 @@ static inline uint GGEMS_SceneLocateExcluding(
  * \param[in] material_labels Compact voxel labels.
  * \param[in] material_palette Dense scene palettes.
  * \param[in] position Global position in pm.
- * \param[in] direction Actual stored direction; fresh reciprocals are computed.
+ * \param[in] direction Actual stored direction; fresh reciprocals are
+ * computed.
  * \param[out] owner Packed physical VolumeID/MaterialID.
  * \param[out] cursor Private voxel continuation, invalid outside a grid.
  * \return Resolved, outside World, or unresolved for ambiguous ownership.
@@ -856,9 +1007,10 @@ GGEMS_SceneAnalyticBoundary(__global GGEMSWorldRecord const *world,
  * Inside a voxel grid, the private cursor supplies direct constant-work cell
  * stepping. Only physical occurrence transitions resolve another scene owner.
  * Analytic branches keep their existing child-scoped traversal. The cursor is
- * a proposed continuation: Transport commits it only after successful movement.
- * Independent overlaps first encountered inside a grid are outside this
- * ordinary nonoverlapping-scene contract; internal cells never scan the scene.
+ * a proposed continuation: Transport commits it only after successful
+ * movement. Independent overlaps first encountered inside a grid are outside
+ * this ordinary nonoverlapping-scene contract; internal cells never scan the
+ * scene.
  * \param[in] world World bounds and immutable scene counts.
  * \param[in] volumes Dense analytical records.
  * \param[in] auxiliary Physical descriptors and shared geometry assets.

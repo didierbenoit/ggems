@@ -78,6 +78,27 @@ typedef struct GGEMSAnalyticOccurrenceRecord {
 
   /*! \brief Inclusive analytical upper corner in global FP32 pm. */
   float maximum_pm[3];
+
+  /*!
+   * \brief On the first sibling, byte offset of the collection's BVH root.
+   * Zero selects direct sibling traversal.
+   */
+  uint sibling_bvh_offset;
 } GGEMSAnalyticOccurrenceRecord;
+
+/*! \brief Bounds a partition of one immediate analytical sibling collection. */
+typedef struct GGEMSAnalyticBVHNode {
+  /*! \brief Inclusive lower corner in global FP32 pm. */
+  float minimum_pm[3];
+
+  /*! \brief Auxiliary byte offset of two child nodes or a leaf's VolumeIDs. */
+  uint first_offset;
+
+  /*! \brief Inclusive upper corner in global FP32 pm. */
+  float maximum_pm[3];
+
+  /*! \brief Number of consecutive physical VolumeIDs, or zero for a branch. */
+  uint count;
+} GGEMSAnalyticBVHNode;
 
 #endif

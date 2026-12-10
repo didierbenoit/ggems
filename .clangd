@@ -16,6 +16,14 @@ Diagnostics:
       - portability-*
       - modernize-*
       - readability-*
+      - cppcoreguidelines-*
+
+    Remove:
+      - readability-magic-numbers
+      - cppcoreguidelines-avoid-magic-numbers
+
+    CheckOptions:
+      bugprone-exception-escape.CheckMain: 'false'
 
     FastCheckFilter: Loose
 

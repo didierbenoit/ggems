@@ -995,12 +995,14 @@ private:
 
   /*!
    * \brief Checks expanded device byte and crossing bounds before allocation.
+   * \param[in] parent_volume_id Parent receiving the new root siblings.
    * \param[in] recipe Admitted finite recipe appended to existing occurrences.
    * \param[in] total Checked combined physical occurrence count.
    * \throws core::GGEMSRecoverable If device offsets or crossing bounds exceed
    * their existing 32-bit domains.
    */
-  auto ValidateBatchCapacity(detail::GGEMSVolumeRecipe const &recipe,
+  auto ValidateBatchCapacity(std::uint32_t parent_volume_id,
+                             detail::GGEMSVolumeRecipe const &recipe,
                              std::size_t total) const -> void;
 
   /*!
@@ -1054,7 +1056,7 @@ private:
    */
   auto ValidateHierarchy() const -> void;
 
-  /*! \brief Shared plan for descriptor, pose and profile byte packing. */
+  /*! \brief Shared plan for occurrence, pose, asset, profile and BVH bytes. */
   struct AuxiliaryLayout {
     /*! \brief One record and pose reference per occurrence. */
     std::vector<GGEMSAnalyticOccurrenceRecord> occurrences;
@@ -1108,8 +1110,8 @@ private:
     -> GGEMSVoxelizedVolumeRecord;
 
   /*!
-   * \brief Plans flat auxiliary offsets without copying profile payloads.
-   * \return Checked layout with independently placed poses and shared profiles.
+   * \brief Plans auxiliary offsets and sibling trees before packing payloads.
+   * \return Checked layout with poses, shared assets and analytical BVH roots.
    * \throws GGEMSRecoverable If a byte offset exceeds the 32-bit device domain.
    */
   [[nodiscard]] auto BuildAuxiliaryLayout() const -> AuxiliaryLayout;
