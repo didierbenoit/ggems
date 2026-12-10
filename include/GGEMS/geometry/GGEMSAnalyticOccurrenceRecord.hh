@@ -30,6 +30,7 @@
 
 #pragma once
 
+#include <array>
 #include <cstdint>
 
 namespace ggems::geometry {
@@ -42,7 +43,8 @@ enum class GGEMSOccurrenceFamily : std::uint32_t {
 };
 
 /*!
- * \brief Stores 24-byte family references and physical hierarchy links.
+ * \brief Stores hierarchy links, family references, and analytical World
+ * bounds.
  *
  * Multi-occurrence, voxelized, and mesh scene auxiliary buffers begin with
  * occurrence_count descriptors. Physical VolumeID is the descriptor index
@@ -72,6 +74,12 @@ struct GGEMSAnalyticOccurrenceRecord {
 
   /*! \brief Physical geometry family selected by record_index. */
   GGEMSOccurrenceFamily family{GGEMSOccurrenceFamily::Analytic};
+
+  /*! \brief Inclusive analytical lower corner in global FP32 pm. */
+  std::array<float, 3U> minimum_pm{};
+
+  /*! \brief Inclusive analytical upper corner in global FP32 pm. */
+  std::array<float, 3U> maximum_pm{};
 };
 
 } // namespace ggems::geometry

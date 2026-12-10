@@ -214,14 +214,29 @@ auto PlaceRecipeVolume(ggems::geometry::detail::GGEMSVolumeRecipe const &recipe,
   return placed;
 }
 
-/*! \brief Immutable FP32 surface envelope used only during host admission. */
+/*!
+ * brief Packed surface geometry for admission and occurrence bound
+ * construction.
+ */
 struct SurfaceScale {
   /*! \brief Absolute posed surface envelope along World X/Y/Z, in pm. */
   std::array<double, 3U> envelope_pm{};
+
+  /*! \brief Signed analytical support before surface and arithmetic padding. */
+  std::array<double, 3U> minimum_pm{};
+
+  /*! \brief Opposite signed corner, in the same global frame. */
+  std::array<double, 3U> maximum_pm{};
+
+  /*! \brief Upper bound on XYZ amplification of independent plane errors. */
+  std::array<double, 3U> plane_projection{};
+
   /*! \brief World-axis envelope expansion per unit local surface half-band. */
   std::array<double, 3U> band_projection{1.0, 1.0, 1.0};
+
   /*! \brief Smallest required interior, bore, or wall half-width in pm. */
   double minimum_half_extent_pm{0.0};
+
   /*! \brief Largest local coordinate scale used for FP32 spacing, in pm. */
   float local_scale_pm{0.0F};
 };
@@ -299,10 +314,15 @@ BuildSurfaceScale(ggems::geometry::GGEMSBox const &box,
   for (std::size_t axis = 0U; axis < 3U; ++axis) {
     scale.envelope_pm[axis] = std::abs(position[axis]);
     scale.band_projection[axis] = 0.0;
+
     for (std::size_t column = 0U; column < 3U; ++column) {
       scale.envelope_pm[axis] += std::abs(rows[axis][column]) * extent[column];
       scale.band_projection[axis] += std::abs(rows[axis][column]);
     }
+
+    auto const radius = scale.envelope_pm[axis] - std::abs(position[axis]);
+    scale.minimum_pm[axis] = position[axis] - radius;
+    scale.maximum_pm[axis] = position[axis] + radius;
   }
 
   return scale;
@@ -326,6 +346,18 @@ BuildSurfaceScale(ggems::geometry::GGEMSSphere const &sphere,
         std::abs(static_cast<double>(pose.center_x_pm)) + radius,
         std::abs(static_cast<double>(pose.center_y_pm)) + radius,
         std::abs(static_cast<double>(pose.center_z_pm)) + radius,
+      },
+    .minimum_pm =
+      {
+        static_cast<double>(pose.center_x_pm) - radius,
+        static_cast<double>(pose.center_y_pm) - radius,
+        static_cast<double>(pose.center_z_pm) - radius,
+      },
+    .maximum_pm =
+      {
+        static_cast<double>(pose.center_x_pm) + radius,
+        static_cast<double>(pose.center_y_pm) + radius,
+        static_cast<double>(pose.center_z_pm) + radius,
       },
     .minimum_half_extent_pm = radius,
     .local_scale_pm = radius,
@@ -385,6 +417,8 @@ BuildCurvedSurfaceScale(ggems::geometry::GGEMSBoxPoseRecord const &pose,
                     ((y * extent[1]) * (y * extent[1])) +
                     ((z * extent[2]) * (z * extent[2])));
     scale.envelope_pm[axis] = std::abs(position[axis]) + radius;
+    scale.minimum_pm[axis] = position[axis] - radius;
+    scale.maximum_pm[axis] = position[axis] + radius;
     scale.band_projection[axis] = cylinder
                                     ? std::sqrt((x * x) + (y * y)) + std::abs(z)
                                     : std::abs(x) + std::abs(y) + std::abs(z);
@@ -600,6 +634,9 @@ BuildSurfaceScale(ggems::geometry::GGEMSEllipsoid const &ellipsoid,
     .local_scale_pm = record.half_length_pm,
   };
 
+  scale.minimum_pm.fill(std::numeric_limits<double>::infinity());
+  scale.maximum_pm.fill(-std::numeric_limits<double>::infinity());
+
   for (auto const sign_z : {-1.0F, 1.0F}) {
     auto const z = sign_z * record.half_length_pm;
     auto const &lower_y = record.sides[0];
@@ -628,40 +665,74 @@ BuildSurfaceScale(ggems::geometry::GGEMSEllipsoid const &ellipsoid,
 
     for (std::size_t side_y = 0U; side_y < 2U; ++side_y) {
       auto const &plane_y = record.sides[side_y];
+
       auto const y =
         (plane_y.offset_pm - (plane_y.normal_z * z)) / plane_y.normal_y;
+
       auto const band_y =
         (1.0F - (plane_y.normal_z * sign_z)) / plane_y.normal_y;
+
       auto const edge_left =
         (lower_x.offset_pm - (lower_x.normal_y * y) - (lower_x.normal_z * z)) /
         lower_x.normal_x;
+
       auto const edge_right =
         (upper_x.offset_pm - (upper_x.normal_y * y) - (upper_x.normal_z * z)) /
         upper_x.normal_x;
+
       auto const edge_margin =
         (edge_right - edge_left) * 0.5F *
         std::min(std::abs(lower_x.normal_x), std::abs(upper_x.normal_x));
+
       scale.minimum_half_extent_pm = std::min(scale.minimum_half_extent_pm,
                                               static_cast<double>(edge_margin));
+
       for (std::size_t side_x = 2U; side_x < 4U; ++side_x) {
         auto const &plane_x = record.sides[side_x];
+
         auto const x = (plane_x.offset_pm - (plane_x.normal_y * y) -
                         (plane_x.normal_z * z)) /
                        plane_x.normal_x;
+
         auto const band_x =
           (1.0F - (plane_x.normal_y * band_y) - (plane_x.normal_z * sign_z)) /
           plane_x.normal_x;
+
+        // Backward error in the packed plane equations can move each face
+        // independently. Bound the triangular corner solve in Z, Y, X order.
+        auto const error_y =
+          (1.0 + std::abs(plane_y.normal_z)) / std::abs(plane_y.normal_y);
+
+        auto const error_x = (1.0 + (std::abs(plane_x.normal_y) * error_y) +
+                              std::abs(plane_x.normal_z)) /
+                             std::abs(plane_x.normal_x);
+
         scale.local_scale_pm =
           std::max({scale.local_scale_pm, std::abs(x), std::abs(y)});
 
         for (std::size_t axis = 0U; axis < 3U; ++axis) {
           auto const &row = rows[axis];
+
           auto const coordinate =
             position[axis] + (row[0] * x) + (row[1] * y) + (row[2] * z);
+
+          scale.minimum_pm[axis] =
+            std::min(scale.minimum_pm[axis], static_cast<double>(coordinate));
+
+          scale.maximum_pm[axis] =
+            std::max(scale.maximum_pm[axis], static_cast<double>(coordinate));
+
+          scale.plane_projection[axis] =
+            std::max(scale.plane_projection[axis],
+                     (std::abs(row[0]) * error_x) +
+                       (std::abs(row[1]) * error_y) + std::abs(row[2]));
+
           auto const expansion =
             (row[0] * band_x) + (row[1] * band_y) + (row[2] * sign_z);
+
           scale.envelope_pm[axis] = std::max(
             scale.envelope_pm[axis], static_cast<double>(std::abs(coordinate)));
+
           scale.band_projection[axis] =
             std::max(scale.band_projection[axis],
                      static_cast<double>(std::abs(expansion)));
@@ -2419,6 +2490,39 @@ auto GGEMSWorld::BuildAuxiliaryLayout() const -> AuxiliaryLayout {
       occurrence.record_index = voxelized_index++;
     } else {
       occurrence.record_index = analytic_index++;
+
+      auto const pose = BuildOccurrencePose(index);
+
+      auto const scale = std::visit(
+        [&](auto const &shape) -> SurfaceScale {
+          return BuildSurfaceScale(shape, pose);
+        },
+        GetVolume(index));
+
+      auto const world_spacing = WorldSpacingPM(half_extent_pm_);
+      auto const tolerance = RequiredTolerancePM(scale, world_spacing);
+
+      // Budget four FP32 roundings along each origin-subtraction/dot path
+      // and the loss of orthogonality when packing a rigid basis. Apply a
+      // second budget through the geometry's local-to-global band expansion.
+      // These are static geometry margins; ray root errors depend on the ray.
+      double const roundoff =
+        64.0 * std::max(world_spacing, SurfaceSpacingPM(scale));
+
+      for (std::size_t axis = 0U; axis < 3U; ++axis) {
+        auto const projection =
+          std::max(scale.band_projection[axis], scale.plane_projection[axis]);
+
+        auto const margin = ((tolerance + roundoff) * projection) + roundoff;
+
+        occurrence.minimum_pm[axis] =
+          std::nextafter(static_cast<float>(scale.minimum_pm[axis] - margin),
+                         -std::numeric_limits<float>::infinity());
+
+        occurrence.maximum_pm[axis] =
+          std::nextafter(static_cast<float>(scale.maximum_pm[axis] + margin),
+                         std::numeric_limits<float>::infinity());
+      }
 
       if (!std::holds_alternative<GGEMSSphere>(GetVolume(index))) {
         occurrence.auxiliary_offset =

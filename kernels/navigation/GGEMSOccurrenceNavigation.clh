@@ -45,6 +45,73 @@
 #endif
 
 /*!
+ * \brief Tests whether the query point lies in the closed occurrence bounds.
+ *
+ * \param[in] occurrence Analytical descriptor with bounds in global pm.
+ * \param[in] position Current global position in pm.
+ * \return Nonzero if the point is an analytical candidate.
+ */
+static inline int GGEMS_OccurrencePointInBounds(
+  __global GGEMSAnalyticOccurrenceRecord const *occurrence, float3 position) {
+  return all(position >= vload3(0, occurrence->minimum_pm)) &&
+         all(position <= vload3(0, occurrence->maximum_pm));
+}
+
+/*!
+ * \brief Tests the forward ray against the closed occurrence bounds.
+ *
+ * An uncertain slab retains the candidate unless another slab excludes it.
+ *
+ * \param[in] occurrence Analytical descriptor with bounds in global pm.
+ * \param[in] position Current global ray origin in pm.
+ * \param[in] direction Current global ray direction.
+ * \return Zero when the slabs exclude the ray from this occurrence.
+ */
+static inline int GGEMS_OccurrenceRayMeetsBounds(
+  __global GGEMSAnalyticOccurrenceRecord const *occurrence, float3 position,
+  float3 direction) {
+  float near_parameter = 0.0f;
+  float far_parameter = INFINITY;
+
+  for (uint axis = 0U; axis < 3U; ++axis) {
+    float const low = occurrence->minimum_pm[axis];
+    float const high = occurrence->maximum_pm[axis];
+    float const p = position[axis];
+    float const d = direction[axis];
+
+    // A parallel ray must lie within the slab.
+    if (d == 0.0f) {
+      if (p < low || p > high) {
+        return 0;
+      }
+      continue;
+    }
+
+    float const lower_delta = low - p;
+    float const upper_delta = high - p;
+
+    float const first = lower_delta / d;
+    float const second = upper_delta / d;
+
+    float const a = fmin(first, second);
+    float const b = fmax(first, second);
+
+    // Widen the slab interval by eight FP32 epsilons.
+    float const a_error = fabs(a) * 0x1p-20f;
+    float const b_error = fabs(b) * 0x1p-20f;
+
+    near_parameter = fmax(near_parameter, a - a_error);
+    far_parameter = fmin(far_parameter, b + b_error);
+
+    if (near_parameter > far_parameter) {
+      return 0;
+    }
+  }
+
+  return 1;
+}
+
+/*!
  * \brief Resolves an occurrence's auxiliary view in the immutable scene buffer.
  * \param[in] auxiliary Multi-volume buffer beginning with occurrence records.
  * \param[in] occurrence Descriptor with an aligned byte offset in that buffer.
@@ -156,6 +223,11 @@ GGEMS_OccurrenceLocate(__global GGEMSAnalyticVolumeRecord const *volumes,
       continue;
     }
 
+    if (occurrences[index].family == GGEMS_OCCURRENCE_ANALYTIC &&
+        !GGEMS_OccurrencePointInBounds(&occurrences[index], position)) {
+      continue;
+    }
+
     ulong candidate;
     uint const status =
       GGEMS_OccurrenceLocateVolume(volumes, auxiliary, &occurrences[index],
@@ -255,6 +327,14 @@ GGEMS_OccurrenceFindBoundary(__global GGEMSWorldRecord const *world,
       continue;
     }
 
+    if (occurrences[index].family == GGEMS_OCCURRENCE_ANALYTIC &&
+        !(index + 1U == previous_volume &&
+          last_event == GGEMS_NAVIGATION_EVENT_VOLUME_EXIT) &&
+        !GGEMS_OccurrenceRayMeetsBounds(&occurrences[index], position,
+                                        direction)) {
+      continue;
+    }
+
     GGEMSBoundaryWitness candidate = world_exit;
     status = GGEMS_OccurrenceVolumeBoundary(
       volumes, auxiliary, &occurrences[index], index + 1U, position, direction,
@@ -341,7 +421,10 @@ GGEMS_HierarchyDescend(__global GGEMSAnalyticVolumeRecord const *volumes,
         &occurrences[child - 1U];
 
       if (child != excluded_volume &&
-          occurrence->family != GGEMS_OCCURRENCE_VOXELIZED) {
+          occurrence->family != GGEMS_OCCURRENCE_VOXELIZED &&
+          (child == (uint)(entering_owner >> 32U) ||
+           occurrence->family != GGEMS_OCCURRENCE_ANALYTIC ||
+           GGEMS_OccurrencePointInBounds(occurrence, position))) {
         ulong candidate = entering_owner;
 
         if (child != (uint)(entering_owner >> 32U)) {
@@ -531,6 +614,13 @@ GGEMS_HierarchyFindBoundary(__global GGEMSWorldRecord const *world,
           GGEMS_HierarchyIsAncestor(occurrences, child, previous_volume) != 0U
         ? GGEMS_NAVIGATION_EVENT_VOLUME_EXIT
         : GGEMS_NAVIGATION_EVENT_NONE;
+
+    if (continuation == GGEMS_NAVIGATION_EVENT_NONE &&
+        occurrence->family == GGEMS_OCCURRENCE_ANALYTIC &&
+        !GGEMS_OccurrenceRayMeetsBounds(occurrence, position, direction)) {
+      child = occurrence->next_sibling_id;
+      continue;
+    }
 
     status = GGEMS_OccurrenceVolumeBoundary(
       volumes, auxiliary, occurrence, child, position, direction,

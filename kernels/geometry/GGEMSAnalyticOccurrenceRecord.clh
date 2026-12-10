@@ -41,11 +41,12 @@
 #define GGEMS_OCCURRENCE_MESH 2U
 
 /*!
- * \brief Stores 24-byte family references and physical hierarchy links.
+ * \brief Stores hierarchy links, family references, and analytical World
+ * bounds.
  *
- * Multi-occurrence and voxelized scene auxiliary buffers begin with
+ * Multi-occurrence, voxelized, and mesh scene auxiliary buffers begin with
  * occurrence_count descriptors. Physical VolumeID is the descriptor index
- * plus one. Analytic and voxelized record indices are dense within each family.
+ * plus one. Record indices are dense within each geometry family.
  * Mesh descriptors use their auxiliary offset to select the placed mesh record.
  * All auxiliary offsets are bytes from the auxiliary buffer's beginning.
  * Sphere and voxelized entries use offset zero; the voxel record owns its pose.
@@ -54,7 +55,7 @@
  * Parents precede children in insertion order.
  */
 typedef struct GGEMSAnalyticOccurrenceRecord {
-  /*! \brief Family-local analytic or grid record index, unused for meshes. */
+  /*! \brief Dense zero-based occurrence index within the selected family. */
   uint record_index;
 
   /*! \brief Byte offset of the family-specific view in the auxiliary buffer. */
@@ -71,6 +72,12 @@ typedef struct GGEMSAnalyticOccurrenceRecord {
 
   /*! \brief Selects the geometry family used for this physical occurrence. */
   uint family;
+
+  /*! \brief Inclusive analytical lower corner in global FP32 pm. */
+  float minimum_pm[3];
+
+  /*! \brief Inclusive analytical upper corner in global FP32 pm. */
+  float maximum_pm[3];
 } GGEMSAnalyticOccurrenceRecord;
 
 #endif

@@ -116,6 +116,12 @@ world_abi_probe(__global GGEMSWorldRecord const *worlds,
   layout[37] = worlds[1].voxelized_count;
   layout[38] = __builtin_offsetof(GGEMSAnalyticOccurrenceRecord, family);
   layout[39] = occurrences[1].family;
+  layout[40] = __builtin_offsetof(GGEMSAnalyticOccurrenceRecord, minimum_pm);
+  layout[41] = __builtin_offsetof(GGEMSAnalyticOccurrenceRecord, maximum_pm);
+  for (uint axis = 0U; axis < 3U; ++axis) {
+    layout[42U + axis] = as_uint(occurrences[1].minimum_pm[axis]);
+    layout[45U + axis] = as_uint(occurrences[1].maximum_pm[axis]);
+  }
 
   counts[1].outside_world_count = 7U;
   counts[1].unresolved_geometry_count = 11U;

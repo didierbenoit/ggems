@@ -830,13 +830,15 @@ TEST_F(GGEMSWorldTransportTest, DeviceLayoutsAndArrayStrides) {
           .first_child_id = 9U,
           .next_sibling_id = 17U,
           .family = geometry::GGEMSOccurrenceFamily::Voxelized,
+          .minimum_pm = {-17.5F, -11.0F, 2.25F},
+          .maximum_pm = {3.75F, 13.0F, 19.5F},
         },
       },
     };
     auto occurrence_buffer =
       context.CreateSVMBuffer(units::Bytes{sizeof(occurrences)});
     ocl::WriteSVMFromHost(occurrence_buffer, std::span{occurrences});
-    std::array<std::uint64_t, 40> layout{};
+    std::array<std::uint64_t, 48> layout{};
     auto output = context.CreateSVMBuffer(units::Bytes{sizeof(layout)});
     std::filesystem::path const root{GGEMS_TEST_KERNEL_ROOT};
     auto const &program = ocl::GGEMSOpenCL::GetInstance().GetOrCreateProgram(
@@ -851,7 +853,7 @@ TEST_F(GGEMSWorldTransportTest, DeviceLayoutsAndArrayStrides) {
     kernel.SetArgSVMPointer(4U, occurrence_buffer.GetData());
     kernel.Run({1U}, {1U});
     ocl::ReadSVMToHost(output, std::span<std::uint64_t>{layout});
-    std::array<std::uint64_t, 40> const expected{
+    std::array<std::uint64_t, 48> const expected{
       sizeof(geometry::GGEMSWorldRecord),
       offsetof(geometry::GGEMSWorldRecord, half_extent_y_pm),
       offsetof(geometry::GGEMSWorldRecord, half_extent_z_pm),
@@ -892,6 +894,14 @@ TEST_F(GGEMSWorldTransportTest, DeviceLayoutsAndArrayStrides) {
       worlds[1].voxelized_count,
       offsetof(geometry::GGEMSAnalyticOccurrenceRecord, family),
       static_cast<std::uint32_t>(occurrences[1].family),
+      offsetof(geometry::GGEMSAnalyticOccurrenceRecord, minimum_pm),
+      offsetof(geometry::GGEMSAnalyticOccurrenceRecord, maximum_pm),
+      std::bit_cast<std::uint32_t>(occurrences[1].minimum_pm[0]),
+      std::bit_cast<std::uint32_t>(occurrences[1].minimum_pm[1]),
+      std::bit_cast<std::uint32_t>(occurrences[1].minimum_pm[2]),
+      std::bit_cast<std::uint32_t>(occurrences[1].maximum_pm[0]),
+      std::bit_cast<std::uint32_t>(occurrences[1].maximum_pm[1]),
+      std::bit_cast<std::uint32_t>(occurrences[1].maximum_pm[2]),
     };
     EXPECT_EQ(layout, expected);
     ocl::ReadSVMToHost(counter_buffer,

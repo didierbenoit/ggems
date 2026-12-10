@@ -29,6 +29,7 @@
  */
 
 #include <array>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -41,9 +42,16 @@
 #include "GGEMS/geometry/GGEMSAnalyticVolumeRecord.hh"
 #include "GGEMS/geometry/GGEMSBox.hh"
 #include "GGEMS/geometry/GGEMSBoxPoseRecord.hh"
+#include "GGEMS/geometry/GGEMSCons.hh"
+#include "GGEMS/geometry/GGEMSEllipsoid.hh"
 #include "GGEMS/geometry/GGEMSGeometryTypes.hh"
 #include "GGEMS/geometry/GGEMSPolyhedra.hh"
 #include "GGEMS/geometry/GGEMSPolyhedraRecord.hh"
+#include "GGEMS/geometry/GGEMSSphere.hh"
+#include "GGEMS/geometry/GGEMSTrap.hh"
+#include "GGEMS/geometry/GGEMSTrd.hh"
+#include "GGEMS/geometry/GGEMSTubs.hh"
+#include "GGEMS/geometry/GGEMSVolumeAuthoring.hh"
 #include "GGEMS/geometry/GGEMSWorld.hh"
 #include "GGEMS/materials/builtins/GGEMSBuiltInMaterials.hh"
 #include "GGEMS/units/GGEMSAngularUnits.hh"
@@ -192,15 +200,101 @@ TEST(GGEMSAnalyticOccurrences,
   }
 }
 
+// A quarter turn maps local X to World Y and local Y to negative World X.
+TEST(GGEMSAnalyticOccurrences,
+     UploadedBoundsEnclosePosedOuterSurfacesAndBands) {
+  using Point = std::array<double, 3>;
+  auto const check = [](auto shape, Point local_low, Point local_high) -> void {
+    auto world = World();
+    shape.SetMaterial(BuildBuiltInMaterial("Water"))
+      .SetPosition(
+        MakePositionPM(17'000'000'000LL, -23'000'000'000LL, 31'000'000'000LL))
+      .SetRotation(0_deg, 0_deg, 90_deg);
+    world.AddVolume(shape).AddVolume(Box(-60'000'000'000LL));
+    ASSERT_NO_THROW(world.Validate());
+    auto const auxiliary = world.BuildAnalyticAuxiliaryBuffer();
+    GGEMSAnalyticOccurrenceRecord packed;
+    std::memcpy(&packed, auxiliary.data(), sizeof(packed));
+    auto const band = world.GetVolumeNavigationTolerancePM(0);
+    Point const low{
+      17.0 - local_high[1],
+      -23.0 + local_low[0],
+      31.0 + local_low[2],
+    };
+    Point const high{
+      17.0 - local_low[1],
+      -23.0 + local_high[0],
+      31.0 + local_high[2],
+    };
+    for (std::size_t axis = 0; axis < 3; ++axis) {
+      EXPECT_TRUE(std::isfinite(packed.minimum_pm[axis]));
+      EXPECT_TRUE(std::isfinite(packed.maximum_pm[axis]));
+      EXPECT_LE(packed.minimum_pm[axis], (low[axis] * 1.0e9) - band);
+      EXPECT_GE(packed.maximum_pm[axis], (high[axis] * 1.0e9) + band);
+    }
+    // A one-sided taper makes the World Y midrange differ from the pose.
+    if (local_low[0] != -local_high[0]) {
+      EXPECT_GT(packed.maximum_pm[1] + packed.minimum_pm[1], -45.0e9F);
+    }
+  };
+
+  check(Box(0), {-4, -5, -6}, {4, 5, 6});
+  check(GGEMSSphere{}.SetRadius(5_mm), {-5, -5, -5}, {5, 5, 5});
+  check(GGEMSTubs{}.SetRadii(5_mm, 2_mm).SetLength(8_mm), {-5, -5, -4},
+        {5, 5, 4});
+  check(GGEMSCons{}
+          .SetNegativeZRadii(1_mm, 3_mm)
+          .SetPositiveZRadii(2_mm, 6_mm)
+          .SetLength(8_mm),
+        {-6, -6, -4}, {6, 6, 4});
+  check(Polygon(), {-6, -6, -6}, {6, 6, 6});
+  check(GGEMSEllipsoid{}.SetSemiAxes(3_mm, 5_mm, 7_mm), {-3, -5, -7},
+        {3, 5, 7});
+  check(GGEMSTrd{}
+          .SetNegativeZFace(2_mm, 8_mm)
+          .SetPositiveZFace(8_mm, 4_mm)
+          .SetLength(6_mm),
+        {-4, -4, -3}, {4, 4, 3});
+  check(GGEMSTrap{}
+          .SetNegativeZFace(4_mm, 2_mm, 2_mm)
+          .SetPositiveZFace(4_mm, 8_mm, 8_mm)
+          .SetLength(8_mm)
+          .SetInclination(MakeRadians(std::atan(0.5)), 0_deg),
+        {-3, -2, -4}, {6, 2, 4});
+}
+
+TEST(GGEMSAnalyticOccurrences, RepeatedChildBoundsUseTheComposedParentPose) {
+  auto world = World();
+  auto mother = Box(20'000'000'000LL);
+  mother.SetSize(48_mm, 48_mm, 48_mm).SetRotation(0_deg, 0_deg, 90_deg);
+  mother.LinearRepeater(Box(0), 2U, 16_mm, GGEMSRepeatAxis::X);
+  world.AttachVolume(mother);
+  auto const children = world.BuildOccurrenceRecords();
+  ASSERT_EQ(children.size(), 3U);
+  EXPECT_EQ(
+    world.BuildAnalyticAuxiliaryBuffer().size(),
+    3U * (sizeof(GGEMSAnalyticOccurrenceRecord) + sizeof(GGEMSBoxPoseRecord)));
+  for (std::size_t i = 1; i < children.size(); ++i) {
+    auto const center_y = i == 1U ? -8e9F : 8e9F;
+    EXPECT_LT(children[i].minimum_pm[0], 15e9F);
+    EXPECT_GT(children[i].maximum_pm[0], 25e9F);
+    EXPECT_LT(children[i].minimum_pm[1], center_y - 4e9F);
+    EXPECT_GT(children[i].maximum_pm[1], center_y + 4e9F);
+  }
+  EXPECT_LT(children[1].maximum_pm[1], children[2].minimum_pm[1]);
+}
+
 // Protects the scalar record strides and offsets consumed by OpenCL kernels.
 TEST(GGEMSAnalyticOccurrences, SharedRecordsRetainCompactScalarLayout) {
   EXPECT_TRUE(std::is_standard_layout_v<GGEMSAnalyticOccurrenceRecord>);
   EXPECT_TRUE(std::is_trivially_copyable_v<GGEMSAnalyticOccurrenceRecord>);
-  EXPECT_EQ(sizeof(GGEMSAnalyticOccurrenceRecord), 24U);
+  EXPECT_EQ(sizeof(GGEMSAnalyticOccurrenceRecord), 48U);
   EXPECT_EQ(alignof(GGEMSAnalyticOccurrenceRecord), 4U);
   EXPECT_EQ(offsetof(GGEMSAnalyticOccurrenceRecord, record_index), 0U);
   EXPECT_EQ(offsetof(GGEMSAnalyticOccurrenceRecord, auxiliary_offset), 4U);
   EXPECT_EQ(offsetof(GGEMSAnalyticOccurrenceRecord, family), 20U);
+  EXPECT_EQ(offsetof(GGEMSAnalyticOccurrenceRecord, minimum_pm), 24U);
+  EXPECT_EQ(offsetof(GGEMSAnalyticOccurrenceRecord, maximum_pm), 36U);
   EXPECT_EQ(sizeof(GGEMSPolyhedraRecord), 24U);
   EXPECT_EQ(offsetof(GGEMSPolyhedraRecord, profile_offset_bytes), 20U);
   EXPECT_EQ(sizeof(GGEMSAnalyticVolumeRecord), 84U);

@@ -25,7 +25,7 @@ try:
         .set_emission_point()
         .set_position(0.0, 0.0, 0.0, "mm")
         .set_angular_isotropic()
-        .set_radionuclide(f18, 10.0, "MBq", 0.0, "s")
+        .set_radionuclide(f18, 1000.0, "MBq", 0.0, "s")
         .set_particle_override("Aionino")
     )
     pet_source.verbose()

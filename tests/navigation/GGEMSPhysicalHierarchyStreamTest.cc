@@ -203,6 +203,19 @@ auto Scenes() -> std::vector<Scene> {
     }
     std::uint32_t const left = reversed ? 3U : 2U;
     std::uint32_t const right = reversed ? 2U : 3U;
+    // Both independent rays begin in the mother with no preceding boundary.
+    scenes.push_back({.name = "H3 interior ray toward the box",
+                      .world = siblings,
+                      .start = {0, 0, 0},
+                      .direction = {1, 0, 0},
+                      .crossings = {{11, right, 2}, {19, 1, 3}, {40, 0, 3}},
+                      .initial_owner = 1U});
+    scenes.push_back({.name = "H3 reversed interior ray toward the sphere",
+                      .world = siblings,
+                      .start = {0, 0, 0},
+                      .direction = {-1, 0, 0},
+                      .crossings = {{10, left, 2}, {20, 1, 3}, {40, 0, 3}},
+                      .initial_owner = 1U});
     scenes.push_back({.name = reversed ? "H3 reversed daughter registration"
                                        : "H3 ordered daughters",
                       .world = siblings,
@@ -366,6 +379,12 @@ auto Scenes() -> std::vector<Scene> {
         {.parameter_mm = 72, .arrival = 0, .event = 3},
       },
   });
+
+  scenes.push_back({.name = "axial ray stays in the World through both bores",
+                    .world = hollow,
+                    .start = {0, 0, 0},
+                    .direction = {-0.0, 0, 1},
+                    .crossings = {}});
 
   for (double gap : {0.0, 10.0}) {
     for (auto const path : {0U, 1U, 2U}) {
@@ -635,6 +654,77 @@ TEST_F(GGEMSNavigationDeviceTest,
     test::GetAnalyticTraceProgram(instrumented, production.GetBuildOptions());
   for (auto const &scene : scenes) {
     CheckScene(context, program, random, scene, material_ids);
+  }
+}
+
+// The daughter splits a 30 mm flight into segments that each round Y back
+// to its original value. Crossing only the mother leaves a 29 mm segment
+// that rounds Y up by 4096 pm, as does missing the whole branch. On a miss
+// the single 30 mm parameter rounds to 30,000,001,024 pm, so the final X
+// is 16,000,001,024 pm. The daughter path reaches X = 16,000,000,000 pm.
+TEST_F(GGEMSNavigationDeviceTest, MovingParentPublishesItsDaughterBetweenRuns) {
+  constexpr std::array<std::int64_t, 2> ray_y{1ULL << 35U, 3ULL << 34U};
+  auto world = std::make_shared<geometry::GGEMSWorld>(World());
+  world->SetSize(32_mm, 160_mm, 100_mm);
+  auto mother = Box(30_mm, 12_mm, 20_mm);
+  mother.SetPosition(geometry::MakePositionPM(0, ray_y[0], 0));
+  world->AttachLiveVolume(mother).AddVolume(
+    Box(10_mm, 4_mm, 12_mm, {1, 0, 0}, "Aluminum"), 1U);
+
+  GGEMSRun run;
+  auto random = std::make_shared<random::GGEMSRandom>();
+  random->SetSeed(31U);
+  run.SetRandom(random);
+  for (auto origin_y : ray_y) {
+    auto source = std::make_shared<sources::GGEMSSource>();
+    source->SetAnalytic()
+      .SetPrimaryCount(1U)
+      .SetEmittedParticleType(particles::GGEMSParticleType::Aionino)
+      .SetPositionPicoMeter(-14'000'000'000LL, origin_y, 0)
+      .SetDirection(1, 0x1p-23, 0);
+    run.AddSource(source);
+  }
+  auto observer = std::make_shared<observer::GGEMSTransportObserver>();
+  observer->Enable().SetRecordCapacity(4U).CaptureFirstPrimaries(1U);
+  run.SetObserver(observer);
+  run.SetWorld(world);
+  ASSERT_NO_THROW(run.Initialize());
+  for (unsigned run_id = 0U; run_id < 3U; ++run_id) {
+    SCOPED_TRACE(run_id);
+    if (run_id == 1U) {
+      mother.SetPosition(geometry::MakePositionPM(0, ray_y[1], 0));
+    } else if (run_id == 2U) {
+      ASSERT_NO_THROW(run.UpdateGeometry());
+    }
+    ASSERT_NO_THROW(run.Run());
+    auto const completed = run.CaptureLastRun();
+    ASSERT_EQ(completed.run_id, run_id);
+    EXPECT_EQ(completed.sources.GetTotalPrimaryCount(), 2U);
+    ASSERT_TRUE(completed.geometry);
+    ASSERT_EQ(completed.geometry->size(), 2U);
+    EXPECT_EQ(world->GetParentVolumeId(0U), 0U);
+    EXPECT_EQ(world->GetParentVolumeId(1U), 1U);
+    unsigned const published = run_id == 2U ? 1U : 0U;
+    for (auto const &placement : *completed.geometry) {
+      EXPECT_DOUBLE_EQ(placement.pose.position_pm[1],
+                       static_cast<double>(ray_y[published]));
+    }
+    ASSERT_EQ(completed.observer_records.size(), 4U);
+    std::array<unsigned, 2> escaped{};
+    for (auto const &record : completed.observer_records) {
+      if (record.status == particles::ToKernelParticleStatus(
+                             particles::GGEMSParticleStatus::EscapedWorld)) {
+        ASSERT_LT(record.source_index, ray_y.size());
+        auto const index = record.source_index;
+        bool const crosses_daughter = index == published;
+        EXPECT_EQ(record.position_x_pm,
+                  crosses_daughter ? 16'000'000'000LL : 16'000'001'024LL);
+        EXPECT_EQ(record.position_y_pm,
+                  ray_y[index] + (crosses_daughter ? 0 : 4096));
+        ++escaped[index];
+      }
+    }
+    EXPECT_EQ(escaped, (std::array{1U, 1U}));
   }
 }
 
