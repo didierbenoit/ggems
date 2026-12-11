@@ -838,7 +838,25 @@ TEST_F(GGEMSWorldTransportTest, DeviceLayoutsAndArrayStrides) {
     auto occurrence_buffer =
       context.CreateSVMBuffer(units::Bytes{sizeof(occurrences)});
     ocl::WriteSVMFromHost(occurrence_buffer, std::span{occurrences});
-    std::array<std::uint64_t, 48> layout{};
+
+    using namespace units;
+    auto scene = MakeVacuumWorld(100_mm);
+    geometry::GGEMSBox box;
+    box.SetSize(2_mm, 2_mm, 2_mm)
+      .SetMaterial(materials::builtins::BuildBuiltInMaterial("Water"));
+    for (int x = 30; x >= -30; x -= 4) {
+      scene.AddVolume(
+        box.SetPosition(geometry::MakePositionPM(x * 1'000'000'000LL, 0, 0)));
+    }
+    ASSERT_NO_THROW(scene.Validate());
+    auto const descriptors = scene.BuildOccurrenceRecords();
+    auto const auxiliary = scene.BuildAnalyticAuxiliaryBuffer();
+    ASSERT_EQ(auxiliary.size(), 1824U);
+    ASSERT_NE(descriptors.front().sibling_bvh_offset, 0U);
+    auto auxiliary_buffer =
+      context.CreateSVMBuffer(units::Bytes{auxiliary.size()});
+    ocl::WriteSVMFromHost(auxiliary_buffer, std::span{auxiliary});
+    std::array<std::uint64_t, 67> layout{};
     auto output = context.CreateSVMBuffer(units::Bytes{sizeof(layout)});
     std::filesystem::path const root{GGEMS_TEST_KERNEL_ROOT};
     auto const &program = ocl::GGEMSOpenCL::GetInstance().GetOrCreateProgram(
@@ -851,9 +869,11 @@ TEST_F(GGEMSWorldTransportTest, DeviceLayoutsAndArrayStrides) {
     kernel.SetArgSVMPointer(2U, observer_buffer.GetData());
     kernel.SetArgSVMPointer(3U, output.GetData());
     kernel.SetArgSVMPointer(4U, occurrence_buffer.GetData());
+    kernel.SetArgSVMPointer(5U, auxiliary_buffer.GetData());
     kernel.Run({1U}, {1U});
     ocl::ReadSVMToHost(output, std::span<std::uint64_t>{layout});
-    std::array<std::uint64_t, 48> const expected{
+    using Node = geometry::GGEMSAnalyticBVHNode;
+    std::array<std::uint64_t, 67> const expected{
       sizeof(geometry::GGEMSWorldRecord),
       offsetof(geometry::GGEMSWorldRecord, half_extent_y_pm),
       offsetof(geometry::GGEMSWorldRecord, half_extent_z_pm),
@@ -902,6 +922,25 @@ TEST_F(GGEMSWorldTransportTest, DeviceLayoutsAndArrayStrides) {
       std::bit_cast<std::uint32_t>(occurrences[1].maximum_pm[0]),
       std::bit_cast<std::uint32_t>(occurrences[1].maximum_pm[1]),
       std::bit_cast<std::uint32_t>(occurrences[1].maximum_pm[2]),
+      offsetof(geometry::GGEMSAnalyticOccurrenceRecord, sibling_bvh_offset),
+      sizeof(Node),
+      alignof(Node),
+      offsetof(Node, minimum_pm),
+      offsetof(Node, first_offset),
+      offsetof(Node, maximum_pm),
+      offsetof(Node, count),
+      descriptors.front().sibling_bvh_offset,
+      static_cast<std::uint64_t>(-4),
+      std::bit_cast<std::uint32_t>(descriptors.back().minimum_pm[0]),
+      std::bit_cast<std::uint32_t>(descriptors.front().maximum_pm[0]),
+      4U,
+      4U,
+      4U,
+      4U,
+      0xFU << 13U,
+      0xFU << 9U,
+      0xFU << 5U,
+      0xFU << 1U,
     };
     EXPECT_EQ(layout, expected);
     ocl::ReadSVMToHost(counter_buffer,

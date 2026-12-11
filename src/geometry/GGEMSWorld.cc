@@ -1246,6 +1246,9 @@ namespace {
 /*! \brief Maximum analytical occurrences in one scene BVH leaf. */
 constexpr std::uint64_t k_occurrences_per_leaf = 4U;
 
+/*! \brief Maximum children after collapsing two binary median levels. */
+constexpr std::size_t k_children_per_node = 4U;
+
 /*!
  * \brief Sizes a complete sibling index before partitioning its physical IDs.
  * \param[in] count Number of analytical siblings in a mesh-free collection.
@@ -1261,7 +1264,16 @@ auto SiblingBVHBytes(std::uint64_t count) -> std::uint64_t {
   auto const groups = std::bit_floor(count / k_occurrences_per_leaf);
   auto const splits =
     std::min(groups, count - (groups * k_occurrences_per_leaf));
-  auto const nodes = (2U * (groups + splits)) - 1U;
+  auto nodes = groups + splits;
+
+  // Keep the leaves and only the branches at even binary depths. At a
+  // complete level, at most one extra ID per group is needed to split it.
+  for (std::uint64_t partitions = 1U;
+       partitions * k_occurrences_per_leaf < count;
+       partitions *= k_children_per_node) {
+    nodes +=
+      std::min(partitions, count - (partitions * k_occurrences_per_leaf));
+  }
 
   return (nodes * sizeof(GGEMSAnalyticBVHNode)) +
          (count * sizeof(std::uint32_t));
@@ -1304,6 +1316,52 @@ auto ReserveSiblingBVH(std::span<GGEMSAnalyticOccurrenceRecord> occurrences,
 }
 
 /*!
+ * \brief Partitions physical IDs at the median of the widest center axis.
+ * \param[in] occurrences Physical descriptors with final global bounds.
+ * \param[in,out] group IDs to partition, with physical ID breaking center ties.
+ * \return Consecutive left and right halves of the input group.
+ */
+auto SplitSiblingBVH(std::span<GGEMSAnalyticOccurrenceRecord const> occurrences,
+                     std::span<std::uint32_t> group)
+  -> std::array<std::span<std::uint32_t>, 2> {
+  auto const center_sum = [&](std::uint32_t id, std::size_t axis) -> double {
+    auto const &bounds = occurrences[id - 1U];
+    return static_cast<double>(bounds.minimum_pm[axis]) +
+           bounds.maximum_pm[axis];
+  };
+
+  std::size_t axis = 0U;
+  double widest = -1.0;
+
+  for (std::size_t dim = 0U; dim < 3U; ++dim) {
+    double low = center_sum(group.front(), dim);
+    double high = low;
+
+    for (auto const id : group.subspan(1U)) {
+      auto const center = center_sum(id, dim);
+
+      low = std::min(low, center);
+      high = std::max(high, center);
+    }
+
+    if (high - low > widest) {
+      widest = high - low;
+      axis = dim;
+    }
+  }
+
+  auto const middle = group.size() / 2U;
+
+  std::ranges::nth_element(
+    group, group.begin() + static_cast<std::ptrdiff_t>(middle), {},
+    [&](std::uint32_t id) -> std::pair<double, std::uint32_t> {
+      return {center_sum(id, axis), id};
+    });
+
+  return {group.first(middle), group.subspan(middle)};
+}
+
+/*!
  * \brief Packs a median BVH over the prepared outer bounds of one collection.
  * \param[in] occurrences Linked physical descriptors with final global bounds.
  * \param[in] first_child First sibling with a reserved tree.
@@ -1325,15 +1383,9 @@ auto PackSiblingBVH(std::span<GGEMSAnalyticOccurrenceRecord const> occurrences,
   }
 
   auto const root = occurrences[first_child - 1U].sibling_bvh_offset;
-  auto next_pair = root + sizeof(GGEMSAnalyticBVHNode);
+  auto next_node = root + sizeof(GGEMSAnalyticBVHNode);
   auto const id_bytes = ids.size() * sizeof(ids.front());
   auto const id_offset = root + SiblingBVHBytes(ids.size()) - id_bytes;
-
-  auto const center_sum = [&](std::uint32_t id, std::size_t axis) -> double {
-    auto const &bounds = occurrences[id - 1U];
-    return static_cast<double>(bounds.minimum_pm[axis]) +
-           bounds.maximum_pm[axis];
-  };
 
   auto const partition = [&](auto const &self, std::span<std::uint32_t> group,
                              std::size_t offset) -> void {
@@ -1342,33 +1394,17 @@ auto PackSiblingBVH(std::span<GGEMSAnalyticOccurrenceRecord const> occurrences,
       .minimum_pm = first.minimum_pm,
       .first_offset = 0U,
       .maximum_pm = first.maximum_pm,
-      .count = 0U,
+      .count = 0,
     };
 
-    std::size_t axis = 0U;
-    double widest = -1.0;
+    for (auto const id : group.subspan(1U)) {
+      auto const &bounds = occurrences[id - 1U];
 
-    for (std::size_t dim = 0U; dim < node.minimum_pm.size(); ++dim) {
-      double low = center_sum(group.front(), dim);
-      double high = low;
-
-      for (auto const id : group.subspan(1U)) {
-        auto const &bounds = occurrences[id - 1U];
-
+      for (std::size_t dim = 0U; dim < node.minimum_pm.size(); ++dim) {
         node.minimum_pm[dim] =
           std::min(node.minimum_pm[dim], bounds.minimum_pm[dim]);
         node.maximum_pm[dim] =
           std::max(node.maximum_pm[dim], bounds.maximum_pm[dim]);
-
-        auto const center = center_sum(id, dim);
-
-        low = std::min(low, center);
-        high = std::max(high, center);
-      }
-
-      if (high - low > widest) {
-        widest = high - low;
-        axis = dim;
       }
     }
 
@@ -1379,23 +1415,31 @@ auto PackSiblingBVH(std::span<GGEMSAnalyticOccurrenceRecord const> occurrences,
 
       node.first_offset = static_cast<std::uint32_t>(
         id_offset + (first_id * sizeof(ids.front())));
-      node.count = static_cast<std::uint32_t>(group.size());
+      node.count = static_cast<std::int32_t>(group.size());
     } else {
-      auto const middle = group.size() / 2U;
+      std::array<std::span<std::uint32_t>, k_children_per_node> children;
+      std::size_t child_count = 0U;
 
-      std::ranges::nth_element(
-        group, group.begin() + static_cast<std::ptrdiff_t>(middle), {},
-        [&](std::uint32_t id) -> std::pair<double, std::uint32_t> {
-          return {center_sum(id, axis), id};
-        });
+      for (auto const half : SplitSiblingBVH(occurrences, group)) {
+        if (half.size() <= k_occurrences_per_leaf) {
+          children[child_count++] = half;
+        } else {
+          auto const [left, right] = SplitSiblingBVH(occurrences, half);
+          children[child_count++] = left;
+          children[child_count++] = right;
+        }
+      }
 
-      auto const left = next_pair;
+      auto const first_child_offset = next_node;
 
-      next_pair += 2U * sizeof(node);
-      node.first_offset = static_cast<std::uint32_t>(left);
+      next_node += child_count * sizeof(node);
+      node.first_offset = static_cast<std::uint32_t>(first_child_offset);
+      node.count = -static_cast<std::int32_t>(child_count);
 
-      self(self, group.first(middle), left);
-      self(self, group.subspan(middle), left + sizeof(node));
+      for (std::size_t child = 0U; child < child_count; ++child) {
+        self(self, children[child],
+             first_child_offset + (child * sizeof(node)));
+      }
     }
     std::memcpy(data.data() + offset, &node, sizeof(node));
   };

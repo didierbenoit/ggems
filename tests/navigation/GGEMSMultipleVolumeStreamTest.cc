@@ -224,7 +224,26 @@ auto Cases() -> std::vector<Fixture> {
   cases.push_back({.name = "reversed registration retains physical ordering",
                    .world = Boxes(-20, 20, true),
                    .crossings = {{36, 2}, {44, 0}, {76, 1}, {84, 0}}});
-  auto const touching = Boxes(-4, 4, false, "Water");
+  auto touching = Boxes(-4, 4, false, "Water");
+  for (double x : {8.0, 24.0, 40.0, 56.0}) {
+    touching.AddVolume(Box({x, 36, 0}));
+  }
+  touching.Validate();
+  // The leftmost Box also sets the root's lower X face. Starting exactly
+  // there gives a zero slab parameter followed by a positive physical entry.
+  double const face_x =
+    touching.BuildOccurrenceRecords()[0].minimum_pm[0] / k_mm;
+  cases.push_back({
+    .name = "parallel-axis flight from the closed BVH face",
+    .world = touching,
+    .start = {face_x, 0, 0},
+    .crossings =
+      {
+        {.parameter_mm = -8 - face_x, .arrival = 1U},
+        {.parameter_mm = -face_x, .arrival = 2U},
+        {.parameter_mm = 8 - face_x, .arrival = 0U},
+      },
+  });
   cases.push_back({.name = "same Material contact keeps distinct VolumeIDs",
                    .world = touching,
                    .crossings = {{52, 1}, {60, 2}, {68, 0}}});
@@ -610,6 +629,9 @@ TEST_F(GGEMSNavigationDeviceTest,
     } else {
       fixture.world.AddVolume(cylinder).AddVolume(Box({0, 20, 0}));
     }
+    for (double x : {-60.0, -30.0, 30.0, 60.0}) {
+      fixture.world.AddVolume(Box({x, 12, 0}), nested ? 1U : 0U);
+    }
     CheckFixture(context, program, random, fixture);
   }
 }
@@ -674,6 +696,28 @@ TEST_F(GGEMSNavigationDeviceTest, MeshPreservesDisconnectedIntervalsAndVoids) {
   auto daughter = Box({0, 0, 0}, "Aluminum");
   daughter.SetSize(2_mm, 2_mm, 2_mm);
   hierarchy.AddVolume(daughter, 2U);
+  for (double x : {-2.0, 2.0}) {
+    for (double y : {-2.0, 2.0}) {
+      hierarchy.AddVolume(Box({20 * x, 20 * y, 0}));
+      daughter.SetPosition(Position({x, y, 4}));
+      hierarchy.AddVolume(daughter, 2U);
+    }
+  }
+  ASSERT_NO_THROW(hierarchy.Validate());
+  auto const occurrences = hierarchy.BuildOccurrenceRecords();
+  EXPECT_EQ(occurrences.front().sibling_bvh_offset, 0U);
+  EXPECT_NE(occurrences[2].sibling_bvh_offset, 0U);
+  check({
+    .name = "birth inside an indexed daughter beside a World mesh",
+    .world = hierarchy,
+    .start = {30, 0, 0},
+    .crossings =
+      {
+        {.parameter_mm = 1, .arrival = 2U},
+        {.parameter_mm = 4, .arrival = 0U},
+      },
+    .initial_owner = 3U,
+  });
   // The ray crosses the mesh and the sibling mother, above its daughter.
   check({.name = "disconnected mesh beside a physical hierarchy",
          .world = hierarchy,

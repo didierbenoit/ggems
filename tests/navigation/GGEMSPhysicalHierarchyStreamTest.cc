@@ -46,6 +46,7 @@
 
 #include "GGEMSOpenCLDeviceInventory.hh"
 
+#include "GGEMS/GGEMSException.hh"
 #include "GGEMS/GGEMSRun.hh"
 #include "GGEMS/geometry/GGEMSBox.hh"
 #include "GGEMS/geometry/GGEMSGeometryTypes.hh"
@@ -200,6 +201,9 @@ auto Scenes() -> std::vector<Scene> {
       siblings.AddVolume(box, 1U).AddVolume(sphere, 1U);
     } else {
       siblings.AddVolume(sphere, 1U).AddVolume(box, 1U);
+    }
+    for (double x : {-24.0, 0.0, 24.0}) {
+      siblings.AddVolume(Box(4_mm, 4_mm, 4_mm, {x, 20, 0}), 1U);
     }
     std::uint32_t const left = reversed ? 3U : 2U;
     std::uint32_t const right = reversed ? 2U : 3U;
@@ -363,6 +367,12 @@ auto Scenes() -> std::vector<Scene> {
   polygon.SetZProfile(child_z, child_inner, child_outer)
     .SetMaterial(materials::builtins::BuildBuiltInMaterial("Aluminum"));
   hollow.AddVolume(polygon, 1U);
+  // Both the World and the hollow mother index their immediate children.
+  // The on-axis ray leaves each bore and must find the opposite wall.
+  for (double y : {-5.0, -2.0, 2.0, 5.0}) {
+    hollow.AddVolume(Box(1_mm, 1_mm, 1_mm, {45, y, 0}));
+    hollow.AddVolume(Box(1_mm, 1_mm, 1_mm, {11, y, 5}), 1U);
+  }
   scenes.push_back({
     .name =
       "H6 contained hollow daughter preserves mother walls and World bore",
@@ -670,6 +680,12 @@ TEST_F(GGEMSNavigationDeviceTest, MovingParentPublishesItsDaughterBetweenRuns) {
   mother.SetPosition(geometry::MakePositionPM(0, ray_y[0], 0));
   world->AttachLiveVolume(mother).AddVolume(
     Box(10_mm, 4_mm, 12_mm, {1, 0, 0}, "Aluminum"), 1U);
+  // As the mother moves from 34 to 52 mm, it switches Y partitions.
+  for (int row = 0; row < 16; ++row) {
+    world->AddVolume(Box(2_mm, 2_mm, 2_mm, {0, (8.0 * row) - 44.0, 20}));
+  }
+  std::shared_ptr<geometry::GGEMSWorld::PublishedGeometry const>
+    initial_geometry;
 
   GGEMSRun run;
   auto random = std::make_shared<random::GGEMSRandom>();
@@ -689,24 +705,33 @@ TEST_F(GGEMSNavigationDeviceTest, MovingParentPublishesItsDaughterBetweenRuns) {
   run.SetObserver(observer);
   run.SetWorld(world);
   ASSERT_NO_THROW(run.Initialize());
+  auto const initial_bytes = world->BuildAnalyticAuxiliaryBuffer().size();
   for (unsigned run_id = 0U; run_id < 3U; ++run_id) {
     SCOPED_TRACE(run_id);
     if (run_id == 1U) {
+      mother.SetPosition(geometry::MakePositionPM(0, (100_mm).value, 0));
+      EXPECT_THROW(run.UpdateGeometry(), GGEMSRecoverable);
       mother.SetPosition(geometry::MakePositionPM(0, ray_y[1], 0));
     } else if (run_id == 2U) {
       ASSERT_NO_THROW(run.UpdateGeometry());
+      EXPECT_EQ(world->BuildAnalyticAuxiliaryBuffer().size(), initial_bytes);
     }
     ASSERT_NO_THROW(run.Run());
     auto const completed = run.CaptureLastRun();
     ASSERT_EQ(completed.run_id, run_id);
     EXPECT_EQ(completed.sources.GetTotalPrimaryCount(), 2U);
     ASSERT_TRUE(completed.geometry);
-    ASSERT_EQ(completed.geometry->size(), 2U);
+    ASSERT_EQ(completed.geometry->size(), 18U);
+    if (run_id == 0U) {
+      initial_geometry = completed.geometry;
+    }
     EXPECT_EQ(world->GetParentVolumeId(0U), 0U);
     EXPECT_EQ(world->GetParentVolumeId(1U), 1U);
     unsigned const published = run_id == 2U ? 1U : 0U;
-    for (auto const &placement : *completed.geometry) {
-      EXPECT_DOUBLE_EQ(placement.pose.position_pm[1],
+    for (auto index : {0U, 1U}) {
+      EXPECT_DOUBLE_EQ((*initial_geometry)[index].pose.position_pm[1],
+                       static_cast<double>(ray_y[0]));
+      EXPECT_DOUBLE_EQ((*completed.geometry)[index].pose.position_pm[1],
                        static_cast<double>(ray_y[published]));
     }
     ASSERT_EQ(completed.observer_records.size(), 4U);
@@ -863,7 +888,7 @@ TEST_F(GGEMSNavigationDeviceTest,
 
   auto cartesian_world = World();
   auto cartesian_mother = Box(60_mm, 40_mm, 40_mm);
-  cartesian_mother.LinearRepeater(Box(2_mm, 2_mm, 2_mm), {2U, 3U, 2U},
+  cartesian_mother.LinearRepeater(Box(2_mm, 2_mm, 2_mm), {2U, 5U, 2U},
                                   {8_mm, 6_mm, 10_mm});
   cartesian_world.AddVolume(cartesian_mother);
   scenes.push_back({
@@ -873,9 +898,9 @@ TEST_F(GGEMSNavigationDeviceTest,
     .crossings =
       {
         {.parameter_mm = 30, .arrival = 1, .event = 2},
-        {.parameter_mm = 55, .arrival = 10, .event = 2},
+        {.parameter_mm = 55, .arrival = 16, .event = 2},
         {.parameter_mm = 57, .arrival = 1, .event = 3},
-        {.parameter_mm = 63, .arrival = 11, .event = 2},
+        {.parameter_mm = 63, .arrival = 17, .event = 2},
         {.parameter_mm = 65, .arrival = 1, .event = 3},
         {.parameter_mm = 90, .arrival = 0, .event = 3},
       },

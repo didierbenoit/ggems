@@ -916,6 +916,13 @@ TEST(GGEMSGeometryAttachments, InvalidRecipesAndBatchesRejectAtomically) {
                                     {4_mm, 0_mm, 0_mm}),
                GGEMSRecoverable);
   ExpectSameCompilation(world, before);
+  // These separated spheres fit the World and the descriptor byte domain.
+  // Their sibling BVH exceeds that domain before any copies are expanded.
+  auto const sphere = MakeShape<GGEMSSphere>(1_um);
+  EXPECT_THROW(
+    world.LinearRepeater(*sphere, {512U, 512U, 256U}, {4_um, 4_um, 4_um}),
+    GGEMSRecoverable);
+  ExpectSameCompilation(world, before);
   auto overlapping = *MakeShape<GGEMSBox>(10_mm);
   overlapping.LinearRepeater(child, {2U, 2U, 1U}, {1_mm, 4_mm, 0_mm});
   EXPECT_THROW(world.AddVolume(overlapping), GGEMSRecoverable);

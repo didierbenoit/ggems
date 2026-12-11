@@ -505,7 +505,13 @@ TEST_F(GGEMSVoxelizedNavigation, AnalyticGridOverlapIsUnresolvedInEitherOrder) {
     } else {
       world.AddVolume(files.Import()).AddVolume(box);
     }
+    auto other = box;
+    for (auto const x : {12_mm, 20_mm, 28_mm, 36_mm}) {
+      world.AddVolume(other.SetPosition(
+        MakePositionPM(static_cast<std::int64_t>(x.value), 0, 0)));
+    }
     ASSERT_NO_THROW(world.Validate());
+    EXPECT_NE(world.BuildOccurrenceRecords().front().sibling_bvh_offset, 0U);
     CheckLocate(world, cases);
   }
 }

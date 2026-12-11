@@ -28,12 +28,15 @@
  * \author Didier BENOIT <didier.benoit@inserm.fr>
  */
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <span>
 #include <type_traits>
+#include <vector>
 
 #include <gtest/gtest.h>
 
@@ -271,6 +274,8 @@ TEST(GGEMSAnalyticOccurrences, RepeatedChildBoundsUseTheComposedParentPose) {
   world.AttachVolume(mother);
   auto const children = world.BuildOccurrenceRecords();
   ASSERT_EQ(children.size(), 3U);
+  EXPECT_EQ(children[0].sibling_bvh_offset, 0U);
+  EXPECT_EQ(children[1].sibling_bvh_offset, 0U);
   EXPECT_EQ(
     world.BuildAnalyticAuxiliaryBuffer().size(),
     3U * (sizeof(GGEMSAnalyticOccurrenceRecord) + sizeof(GGEMSBoxPoseRecord)));
@@ -288,14 +293,99 @@ TEST(GGEMSAnalyticOccurrences, RepeatedChildBoundsUseTheComposedParentPose) {
 TEST(GGEMSAnalyticOccurrences, SharedRecordsRetainCompactScalarLayout) {
   EXPECT_TRUE(std::is_standard_layout_v<GGEMSAnalyticOccurrenceRecord>);
   EXPECT_TRUE(std::is_trivially_copyable_v<GGEMSAnalyticOccurrenceRecord>);
-  EXPECT_EQ(sizeof(GGEMSAnalyticOccurrenceRecord), 48U);
+  EXPECT_EQ(sizeof(GGEMSAnalyticOccurrenceRecord), 52U);
   EXPECT_EQ(alignof(GGEMSAnalyticOccurrenceRecord), 4U);
   EXPECT_EQ(offsetof(GGEMSAnalyticOccurrenceRecord, record_index), 0U);
   EXPECT_EQ(offsetof(GGEMSAnalyticOccurrenceRecord, auxiliary_offset), 4U);
   EXPECT_EQ(offsetof(GGEMSAnalyticOccurrenceRecord, family), 20U);
   EXPECT_EQ(offsetof(GGEMSAnalyticOccurrenceRecord, minimum_pm), 24U);
   EXPECT_EQ(offsetof(GGEMSAnalyticOccurrenceRecord, maximum_pm), 36U);
+  EXPECT_EQ(offsetof(GGEMSAnalyticOccurrenceRecord, sibling_bvh_offset), 48U);
+  EXPECT_TRUE(std::is_standard_layout_v<GGEMSAnalyticBVHNode>);
+  EXPECT_TRUE(std::is_trivially_copyable_v<GGEMSAnalyticBVHNode>);
+  EXPECT_EQ(sizeof(GGEMSAnalyticBVHNode), 32U);
+  EXPECT_EQ(alignof(GGEMSAnalyticBVHNode), 4U);
+  EXPECT_EQ(offsetof(GGEMSAnalyticBVHNode, minimum_pm), 0U);
+  EXPECT_EQ(offsetof(GGEMSAnalyticBVHNode, first_offset), 12U);
+  EXPECT_EQ(offsetof(GGEMSAnalyticBVHNode, maximum_pm), 16U);
+  EXPECT_EQ(offsetof(GGEMSAnalyticBVHNode, count), 28U);
+  EXPECT_TRUE(
+    (std::is_same_v<decltype(GGEMSAnalyticBVHNode::count), std::int32_t>));
   EXPECT_EQ(sizeof(GGEMSPolyhedraRecord), 24U);
   EXPECT_EQ(offsetof(GGEMSPolyhedraRecord, profile_offset_bytes), 20U);
   EXPECT_EQ(sizeof(GGEMSAnalyticVolumeRecord), 84U);
+}
+
+/*!
+ * \brief Checks packed median groups and leaf references for spheres ordered
+ * along X, which require no auxiliary pose data.
+ */
+TEST(GGEMSAnalyticOccurrences, WideSiblingTreesPackTheExpectedMedianLeaves) {
+  struct TreeCase {
+    int spheres;
+    std::vector<std::int32_t> counts;
+  };
+  std::vector<std::int32_t> four_by_four(21, 4);
+  std::fill_n(four_by_four.begin(), 5, -4);
+  std::array const cases{
+    TreeCase{.spheres = 4, .counts = {}},
+    TreeCase{.spheres = 5, .counts = {-2, 2, 3}},
+    TreeCase{.spheres = 9, .counts = {-3, 4, 2, 3}},
+    TreeCase{.spheres = 16, .counts = {-4, 4, 4, 4, 4}},
+    TreeCase{.spheres = 17, .counts = {-4, 4, 4, 4, -2, 2, 3}},
+    TreeCase{.spheres = 64, .counts = four_by_four},
+  };
+  for (auto const &[spheres, counts] : cases) {
+    SCOPED_TRACE(spheres);
+    auto world = World();
+    GGEMSSphere sphere;
+    sphere.SetRadius(250_um).SetMaterial(BuildBuiltInMaterial("Water"));
+    for (int i = 0; i < spheres; ++i) {
+      world.AddVolume(
+        sphere.SetPosition(MakePositionPM((i - 32) * 2'000'000'000LL, 0, 0)));
+    }
+    ASSERT_NO_THROW(world.Validate());
+    auto const descriptors = world.BuildOccurrenceRecords();
+    auto const auxiliary = world.BuildAnalyticAuxiliaryBuffer();
+    auto const root =
+      descriptors.size() * sizeof(GGEMSAnalyticOccurrenceRecord);
+    if (counts.empty()) {
+      EXPECT_EQ(descriptors.front().sibling_bvh_offset, 0U);
+      EXPECT_EQ(auxiliary.size(), root);
+      continue;
+    }
+    EXPECT_EQ(descriptors.front().sibling_bvh_offset, root);
+    auto const references =
+      root + (counts.size() * sizeof(GGEMSAnalyticBVHNode));
+    ASSERT_EQ(auxiliary.size(),
+              references + (descriptors.size() * sizeof(std::uint32_t)));
+    std::span const packed{auxiliary};
+    std::size_t next_child = 1U;
+    std::size_t next_id = 0U;
+    for (std::size_t i = 0; i < counts.size(); ++i) {
+      GGEMSAnalyticBVHNode node{};
+      std::memcpy(&node, packed.subspan(root + (i * sizeof(node))).data(),
+                  sizeof(node));
+      ASSERT_EQ(node.count, counts.at(i));
+      if (node.count < 0) {
+        EXPECT_EQ(node.first_offset, root + (next_child * sizeof(node)));
+        next_child += static_cast<std::size_t>(-node.count);
+      } else {
+        EXPECT_EQ(node.first_offset,
+                  references + (next_id * sizeof(std::uint32_t)));
+        EXPECT_EQ(node.minimum_pm.front(),
+                  descriptors.at(next_id).minimum_pm.front());
+        for (int j = 0; j < node.count; ++j) {
+          std::uint32_t id{0U};
+          std::memcpy(
+            &id, packed.subspan(references + (next_id * sizeof(id))).data(),
+            sizeof(id));
+          ++next_id;
+          EXPECT_EQ(id, next_id);
+        }
+        EXPECT_EQ(node.maximum_pm.front(),
+                  descriptors.at(next_id - 1U).maximum_pm.front());
+      }
+    }
+  }
 }

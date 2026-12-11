@@ -115,10 +115,10 @@ typedef struct GGEMSOccurrenceScan {
   uint required;
 
   /*!
-   * \brief Pending node byte offsets. Median splits of a uint count reach four
-   * IDs in at most 30 splits, so current node plus deferred siblings fit.
+   * \brief Pending node byte offsets. A uint count reaches four IDs in at most
+   * 30 median splits. Each of the 15 wide levels defers at most three siblings.
    */
-  uint pending[31];
+  uint pending[46];
 
   /*! \brief Number of pending node offsets. */
   uint pending_count;
@@ -214,13 +214,16 @@ GGEMS_OccurrenceNext(GGEMSOccurrenceScan *scan,
           continue;
         }
 
-        if (node->count == 0U) {
-          scan->pending[scan->pending_count++] =
-            node->first_offset + (uint)sizeof(GGEMSAnalyticBVHNode);
-          scan->pending[scan->pending_count++] = node->first_offset;
+        if (node->count < 0) {
+          for (uint child_count = (uint)(-node->count); child_count > 0U;
+               --child_count) {
+            scan->pending[scan->pending_count++] =
+              node->first_offset +
+              (child_count - 1U) * (uint)sizeof(GGEMSAnalyticBVHNode);
+          }
         } else {
           scan->reference_offset = node->first_offset;
-          scan->remaining = node->count;
+          scan->remaining = (uint)node->count;
         }
       }
 

@@ -93,14 +93,14 @@ struct GGEMSAnalyticBVHNode {
   /*! \brief Inclusive lower corner in global FP32 pm. */
   std::array<float, 3U> minimum_pm;
 
-  /*! \brief Auxiliary byte offset of two child nodes or a leaf's VolumeIDs. */
+  /*! \brief Auxiliary byte offset of the child nodes or a leaf's VolumeIDs. */
   std::uint32_t first_offset;
 
   /*! \brief Inclusive upper corner in global FP32 pm. */
   std::array<float, 3U> maximum_pm;
 
-  /*! \brief Number of consecutive physical VolumeIDs, or zero for a branch. */
-  std::uint32_t count;
+  /*! \brief Positive leaf VolumeID count or negative branch child count. */
+  std::int32_t count;
 };
 
 } // namespace ggems::geometry

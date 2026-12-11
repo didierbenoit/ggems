@@ -52,7 +52,8 @@ world_abi_probe(__global GGEMSWorldRecord const *worlds,
                 __global GGEMSTransportCounters *counts,
                 __global GGEMSObserverRecord *observations,
                 __global ulong *layout,
-                __global GGEMSAnalyticOccurrenceRecord const *occurrences) {
+                __global GGEMSAnalyticOccurrenceRecord const *occurrences,
+                __global uchar const *auxiliary) {
   GGEMSWorldRecord world;
   GGEMSTransportCounters counter;
   GGEMSObserverRecord observer;
@@ -121,6 +122,35 @@ world_abi_probe(__global GGEMSWorldRecord const *worlds,
   for (uint axis = 0U; axis < 3U; ++axis) {
     layout[42U + axis] = as_uint(occurrences[1].minimum_pm[axis]);
     layout[45U + axis] = as_uint(occurrences[1].maximum_pm[axis]);
+  }
+  layout[48] =
+    __builtin_offsetof(GGEMSAnalyticOccurrenceRecord, sibling_bvh_offset);
+  layout[49] = sizeof(GGEMSAnalyticBVHNode);
+  layout[50] = __alignof(GGEMSAnalyticBVHNode);
+  layout[51] = __builtin_offsetof(GGEMSAnalyticBVHNode, minimum_pm);
+  layout[52] = __builtin_offsetof(GGEMSAnalyticBVHNode, first_offset);
+  layout[53] = __builtin_offsetof(GGEMSAnalyticBVHNode, maximum_pm);
+  layout[54] = __builtin_offsetof(GGEMSAnalyticBVHNode, count);
+  __global GGEMSAnalyticOccurrenceRecord const *scene =
+    (__global GGEMSAnalyticOccurrenceRecord const *)auxiliary;
+  layout[55] = scene[0].sibling_bvh_offset;
+  __global GGEMSAnalyticBVHNode const *root =
+    (__global GGEMSAnalyticBVHNode const *)(auxiliary +
+                                            scene[0].sibling_bvh_offset);
+  layout[56] = (ulong)(long)root->count;
+  layout[57] = as_uint(root->minimum_pm[0]);
+  layout[58] = as_uint(root->maximum_pm[0]);
+  __global GGEMSAnalyticBVHNode const *children =
+    (__global GGEMSAnalyticBVHNode const *)(auxiliary + root->first_offset);
+  for (uint child = 0U; child < 4U; ++child) {
+    layout[59U + child] = children[child].count;
+    __global uint const *ids =
+      (__global uint const *)(auxiliary + children[child].first_offset);
+    uint mask = 0U;
+    for (int i = 0; i < children[child].count; ++i) {
+      mask |= 1U << ids[i];
+    }
+    layout[63U + child] = mask;
   }
 
   counts[1].outside_world_count = 7U;
