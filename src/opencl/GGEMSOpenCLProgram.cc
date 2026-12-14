@@ -467,7 +467,16 @@ auto GGEMSOpenCLProgram::Build() -> void {
   concat += "\nDriverVersion=" + GetInfo<CL_DRIVER_VERSION>(device_);
   concat += "\nKernelName=" + kernel_name_;
   concat += "\nBuildOptions=" + build_options_;
+#ifdef __APPLE__
+  // Apple can reuse a previous build when only included headers change.
+  // Tag the submitted source and exclude binaries cached without the tag.
+  auto const source_tag =
+    std::format("\n// GGEMS SourceHash={:016x}\n", source_hash);
+  source += source_tag;
+  concat += source_tag;
+#else
   concat += "\nSourceHash=" + std::format("{:016x}", source_hash);
+#endif
 
   global_hash_ = detail::HashFNV1a64(concat);
 
