@@ -29,6 +29,10 @@
 
 #include <array>
 #include <cstddef>
+#include <filesystem>
+#include <format>
+#include <fstream>
+#include <random>
 #include <string>
 
 #include <gtest/gtest.h>
@@ -37,6 +41,7 @@
 #include "GGEMS/opencl/GGEMSOpenCLContext.hh"
 #include "GGEMS/opencl/GGEMSOpenCLExternal.hh"
 #include "GGEMS/opencl/GGEMSOpenCLKernel.hh"
+#include "GGEMS/opencl/GGEMSOpenCLProgram.hh"
 #include "GGEMS/opencl/GGEMSOpenCLUtils.hh"
 #include "GGEMSOpenCLDeviceInventory.hh"
 #include "GGEMSOpenCLFrameworkProbe.hh"
@@ -132,4 +137,36 @@ TEST(GGEMSOpenCLKernelTest,
   EXPECT_LE(kernel.GetWorkGroupSize(),
             context.GetDevice().GetMaxWorkGroupSize());
   EXPECT_GE(kernel.GetPreferredWorkGroupSizeMultiple(), 1U);
+}
+
+// A header-only layout change must reach the device even when the top-level
+// source, include paths and build options are unchanged.
+TEST(GGEMSOpenCLKernelTest, RebuildsAfterTransitiveLayoutChange) {
+  auto const root = std::filesystem::path{::testing::TempDir()} /
+                    std::format("ggems_layout_{}", std::random_device{}());
+  ASSERT_TRUE(std::filesystem::create_directory(root));
+  std::ofstream{root / "layout_probe.cl"}
+    << "#include \"" << (root / "layout.clh").generic_string() << "\"\n"
+    << "__kernel void layout_probe(__global uint *out) {\n"
+       "  out[0] = sizeof(Record);\n"
+       "}\n";
+  std::ofstream{root / "layout.clh"} << "#include \"record.clh\"\n";
+
+  auto const &context = ggems::test::GetSelectedOpenCLContext();
+  std::array<cl_uint, k_value_count> values{};
+  auto buffer = CreateProbeBuffer(context, values);
+  for (auto const words : {6U, 12U}) {
+    std::ofstream{root / "record.clh"} << "typedef struct { uint words["
+                                       << words << "]; } Record;\n";
+
+    // Request a new build, bypassing process-local program reuse.
+    ggems::ocl::GGEMSOpenCLProgram const program{context, root, "layout_probe"};
+    ggems::ocl::GGEMSOpenCLKernel kernel{
+      context, program.CreateKernel("layout_probe"), "layout_probe"};
+    kernel.SetArg(0U, buffer);
+    kernel.Run({1U}, {1U});
+    EXPECT_EQ(ReadProbeBuffer(context, buffer).front(),
+              words * sizeof(cl_uint));
+  }
+  std::filesystem::remove_all(root);
 }
