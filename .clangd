@@ -27,6 +27,13 @@ Diagnostics:
 
     FastCheckFilter: Loose
 
+Completion:
+  AllScopes: Yes
+  ArgumentLists: FullPlaceholders
+  HeaderInsertion: Never
+  CodePatterns: All
+  MacroFilter: FuzzyMatch
+
 ---
 If:
   PathMatch: .*\.(cl|clh)$
