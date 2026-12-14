@@ -861,7 +861,8 @@ TEST_F(GGEMSImGuiVolumes, InspectorReadsSelectedMlcBoundsFromDisplayedRun) {
     std::ranges::find(components, "A30", &GGEMSMeshComponent::name);
   ASSERT_NE(leaf, components.end());
   ASSERT_TRUE(leaf->bounds_pm);
-  mesh.SetComponentTranslation("A30", {.x = (5_mm).value});
+  mesh.SetComponentTranslation(
+    "A30", {.x = static_cast<ggems::geometry::CoordinatePM>((5_mm).value)});
   Load(render::BuildGeometryScene(world));
   Click(Row(2, 2, true));
   PauseClicks();

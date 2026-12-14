@@ -62,13 +62,17 @@ protected:
     auto &io = ImGui::GetIO();
     io.IniFilename = nullptr;
     io.LogFilename = nullptr;
+    io.ConfigMacOSXBehaviors = false;
     io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
     io.DisplaySize = {800.0F, 600.0F};
     io.DeltaTime = 1.0F / 60.0F;
+
     for (int frame = 0; frame < 3; ++frame) {
       Frame();
     }
+
     io.AddMousePosEvent(100.0F, 100.0F);
+
     Frame();
   }
 
