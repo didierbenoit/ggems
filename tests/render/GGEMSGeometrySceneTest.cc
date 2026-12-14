@@ -698,17 +698,20 @@ TEST(GGEMSGeometryScene, MeshObjectsRetainSourceRangesAndIndependentPoses) {
   copy.SetPosition({.x = -100'000'000'000LL});
   mesh.SetColor(RED_Ruby)
     .SetRotation(0_deg, 0_deg, 90_deg)
-    .SetPosition({.x = (100_mm).value});
+    .SetPosition(
+      {.x = static_cast<ggems::geometry::CoordinatePM>((100_mm).value)});
   auto world = World();
   GGEMSBox box;
   box.SetSize(2_mm, 2_mm, 2_mm)
     .SetMaterial(water)
-    .SetPosition({.x = (200_mm).value});
+    .SetPosition(
+      {.x = static_cast<ggems::geometry::CoordinatePM>((200_mm).value)});
   world.AddVolume(box)
     .AddVolume(grid.Import())
     .AttachLiveVolume(mesh)
     .AddVolume(copy);
-  mesh.SetComponentTranslation("moving", {.x = (2_mm).value});
+  mesh.SetComponentTranslation(
+    "moving", {.x = static_cast<ggems::geometry::CoordinatePM>((2_mm).value)});
   auto const scene = BuildGeometryScene(world);
   auto const &placed = scene.occurrences.at(3);
   auto const &other = scene.occurrences.at(4);
