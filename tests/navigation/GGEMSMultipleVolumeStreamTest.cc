@@ -999,8 +999,11 @@ TEST_F(GGEMSNavigationDeviceTest, CapturesOnlySuccessfulPublishedGeometry) {
       EXPECT_EQ(scene.mesh_assets.front().get(), &leaf.GetData());
       scenes.push_back(std::move(scene));
     };
-    leaf.SetComponentTranslation("leaf_0", {.x = (5_mm).value});
-    leaf.SetPosition({.y = (1_mm).value});
+    leaf.SetComponentTranslation(
+      "leaf_0",
+      {.x = static_cast<ggems::geometry::CoordinatePM>((5_mm).value)});
+    leaf.SetPosition(
+      {.y = static_cast<ggems::geometry::CoordinatePM>((1_mm).value)});
     run.Run(); // Still executes the initial upload.
     run.UpdateGeometry();
     // The origin passes preflight, but the sampled rectangle extends outside.
@@ -1011,7 +1014,9 @@ TEST_F(GGEMSNavigationDeviceTest, CapturesOnlySuccessfulPublishedGeometry) {
 
     source->SetPointEmission().SetPositionPicoMeter(-30 * mm, (20_mm).value, 0);
     run.Run();
-    leaf.SetComponentTranslation("leaf_0", {.x = (300_mm).value});
+    leaf.SetComponentTranslation(
+      "leaf_0",
+      {.x = static_cast<ggems::geometry::CoordinatePM>((300_mm).value)});
     EXPECT_THROW(run.UpdateGeometry(), GGEMSRecoverable);
     capture();
     observer->Clear();

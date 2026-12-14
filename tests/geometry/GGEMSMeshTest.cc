@@ -511,7 +511,9 @@ TEST(GGEMSMeshLayout, CopiedWorldSharesOneAssetAcrossTwoMeshPlacements) {
     .AddVolume(mesh);
 
   auto snapshot = world;
-  mesh.SetPosition({.y = (10_mm).value})
+  mesh
+    .SetPosition(
+      {.y = static_cast<ggems::geometry::CoordinatePM>((10_mm).value)})
     .SetMaterial(BuildBuiltInMaterial("Water"));
   snapshot.AddVolume(mesh);
   EXPECT_EQ(world.GetVolumeCount(), 1U);

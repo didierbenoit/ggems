@@ -373,8 +373,8 @@ auto GGEMSVoxelizedVolume::Data::ReadMetadata(
   dimensions =
     ParseValues<std::size_t, 3>(required("DimSize"), image_file, "DimSize");
 
-  auto const spacing_mm = ParseValues<long double, 3>(
-    required("ElementSpacing"), image_file, "ElementSpacing");
+  auto const spacing_mm = ParseValues<double, 3>(required("ElementSpacing"),
+                                                 image_file, "ElementSpacing");
 
   for (std::size_t axis = 0U; axis < dimensions.size(); ++axis) {
     auto const count = dimensions[axis];
