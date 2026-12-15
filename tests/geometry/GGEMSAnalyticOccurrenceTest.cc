@@ -288,13 +288,24 @@ TEST(GGEMSAnalyticOccurrences, RepeatedChildBoundsUseTheComposedParentPose) {
 TEST(GGEMSAnalyticOccurrences, SharedRecordsRetainCompactScalarLayout) {
   EXPECT_TRUE(std::is_standard_layout_v<GGEMSAnalyticOccurrenceRecord>);
   EXPECT_TRUE(std::is_trivially_copyable_v<GGEMSAnalyticOccurrenceRecord>);
-  EXPECT_EQ(sizeof(GGEMSAnalyticOccurrenceRecord), 48U);
+  EXPECT_EQ(sizeof(GGEMSAnalyticOccurrenceRecord), 52U);
   EXPECT_EQ(alignof(GGEMSAnalyticOccurrenceRecord), 4U);
   EXPECT_EQ(offsetof(GGEMSAnalyticOccurrenceRecord, record_index), 0U);
   EXPECT_EQ(offsetof(GGEMSAnalyticOccurrenceRecord, auxiliary_offset), 4U);
   EXPECT_EQ(offsetof(GGEMSAnalyticOccurrenceRecord, family), 20U);
   EXPECT_EQ(offsetof(GGEMSAnalyticOccurrenceRecord, minimum_pm), 24U);
   EXPECT_EQ(offsetof(GGEMSAnalyticOccurrenceRecord, maximum_pm), 36U);
+  EXPECT_EQ(offsetof(GGEMSAnalyticOccurrenceRecord, sibling_bvh_offset), 48U);
+
+  EXPECT_TRUE(std::is_standard_layout_v<GGEMSAnalyticBVHNode>);
+  EXPECT_TRUE(std::is_trivially_copyable_v<GGEMSAnalyticBVHNode>);
+  EXPECT_EQ(sizeof(GGEMSAnalyticBVHNode), 32U);
+  EXPECT_EQ(alignof(GGEMSAnalyticBVHNode), 4U);
+  EXPECT_EQ(offsetof(GGEMSAnalyticBVHNode, minimum_pm), 0U);
+  EXPECT_EQ(offsetof(GGEMSAnalyticBVHNode, first_offset), 12U);
+  EXPECT_EQ(offsetof(GGEMSAnalyticBVHNode, maximum_pm), 16U);
+  EXPECT_EQ(offsetof(GGEMSAnalyticBVHNode, count), 28U);
+
   EXPECT_EQ(sizeof(GGEMSPolyhedraRecord), 24U);
   EXPECT_EQ(offsetof(GGEMSPolyhedraRecord, profile_offset_bytes), 20U);
   EXPECT_EQ(sizeof(GGEMSAnalyticVolumeRecord), 84U);
