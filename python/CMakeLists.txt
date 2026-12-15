@@ -31,13 +31,13 @@ set_target_properties(
              RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/ggems"
              ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/ggems")
 
-# Link with the GGEMS core library
-target_link_libraries(ggems PRIVATE ggems_core GGEMS::CompilerOptions)
-
+# Link the optional static GUI library before its core dependency.
 if(GGEMS_WITH_IMGUI)
   target_link_libraries(ggems PRIVATE ggems_gui)
   target_compile_definitions(ggems PRIVATE GGEMS_WITH_IMGUI)
 endif()
+
+target_link_libraries(ggems PRIVATE ggems_core GGEMS::CompilerOptions)
 
 # Include GGEMS headers
 target_include_directories(ggems PRIVATE ${PROJECT_SOURCE_DIR}/include)

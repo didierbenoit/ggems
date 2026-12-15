@@ -59,8 +59,10 @@ function(ggems_add_test_suite test_domain source_directory)
   list(SORT test_sources)
 
   add_executable(${test_target} ${test_sources} GGEMSTestMain.cc)
-  target_link_libraries(${test_target} PRIVATE ggems_core GGEMS::CompilerOptions
-                                             GTest::gtest)
+  # Suite-specific static libraries must precede their core dependency.
+  target_link_libraries(
+    ${test_target}
+    PRIVATE ${ARGN} ggems_core GGEMS::CompilerOptions GTest::gtest)
   target_include_directories(${test_target}
                              PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
   target_compile_definitions(
@@ -108,8 +110,8 @@ target_include_directories(ggems_geometry_tests
 # ==============================================================================
 # UI tests retain their optional GUI dependencies.
 if(GGEMS_WITH_IMGUI)
-  ggems_add_test_suite(ui ui)
-  target_link_libraries(ggems_ui_tests PRIVATE ggems_gui ggems_imgui Vulkan::Headers)
+  ggems_add_test_suite(ui ui ggems_gui)
+  target_link_libraries(ggems_ui_tests PRIVATE ggems_imgui Vulkan::Headers)
   target_compile_definitions(
     ggems_ui_tests PRIVATE
     "$<FILTER:$<TARGET_PROPERTY:ggems_gui,COMPILE_DEFINITIONS>,INCLUDE,VULKAN_HPP_>")
