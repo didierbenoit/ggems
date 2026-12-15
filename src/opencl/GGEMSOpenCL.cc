@@ -45,6 +45,23 @@
 #include <system_error>
 #include <functional>
 
+#ifdef __APPLE__
+#include <atomic>
+#include <chrono>
+#include <cstdio>
+#include <optional>
+#include <span>
+#include <thread>
+
+#include <mach/kern_return.h>
+#include <mach/mach_time.h>
+
+#include "GGEMS/opencl/GGEMSOpenCLContext.hh"
+#include "GGEMS/opencl/GGEMSOpenCLDevice.hh"
+#include "GGEMS/opencl/GGEMSOpenCLExternal.hh"
+#include "GGEMS/opencl/detail/GGEMSOpenCLProfiling.hh"
+#endif
+
 #include "GGEMS/GGEMSException.hh"
 #include "GGEMS/logging/GGEMSLogMacros.hh"
 #include "GGEMS/opencl/GGEMSOpenCL.hh"
@@ -56,6 +73,128 @@
 namespace ggems::ocl {
 
 namespace {
+
+#ifdef __APPLE__
+/*!
+ * \brief Read-only view of the process-lifetime device clocks.
+ *
+ * External events can precede or race initialization. A single publication
+ * lets readers see either an empty view or all periods without accessing
+ * the runtime singleton.
+ */
+constinit std::atomic<std::span<detail::DeviceClock const>> published_clocks{};
+
+/*!
+ * \brief Identifies the device clock using three completed queue markers.
+ *
+ * \param[in] context Newly selected context with an idle profiling queue.
+ * \param[in] gap Requested host separation between completed markers.
+ * \return Verified period, or no value for an unavailable or inconclusive
+ * probe.
+ */
+[[nodiscard]] auto ProbeProfilingClock(GGEMSOpenCLContext const &context,
+                                       std::chrono::microseconds gap)
+  -> std::optional<detail::ProfilingTimebase> {
+  mach_timebase_info_data_t base{};
+
+  if (mach_timebase_info(&base) != KERN_SUCCESS || base.numer == 0U ||
+      base.denom == 0U) {
+    return std::nullopt;
+  }
+
+  if (base.numer == base.denom) {
+    return detail::ProfilingTimebase{};
+  }
+
+  auto const resolution = context.GetDevice().GetProfilingTimerResolution();
+  auto const &queue = context.GetCommandQueueNative();
+  std::array<detail::ProfilingSample, 3U> samples{};
+  using Clock = std::chrono::steady_clock;
+
+  auto const origin = Clock::now();
+
+  auto const elapsed_ns = [origin] -> std::uint64_t {
+    auto const elapsed = Clock::now() - origin;
+    using Nanoseconds = std::chrono::nanoseconds;
+    return static_cast<std::uint64_t>(
+      std::chrono::duration_cast<Nanoseconds>(elapsed).count());
+  };
+
+  for (auto &sample : samples) {
+    if (&sample != &samples.front()) {
+      std::this_thread::sleep_for(gap);
+    }
+
+    cl::Event marker;
+    sample.before_ns = elapsed_ns();
+
+    if (clEnqueueMarkerWithWaitList(queue(), 0U, nullptr, &marker()) !=
+          CL_SUCCESS ||
+        marker.wait() != CL_SUCCESS) {
+      return std::nullopt;
+    }
+
+    sample.finished_ns = elapsed_ns();
+    cl_int error{CL_SUCCESS};
+    sample.queued =
+      marker.getProfilingInfo<CL_PROFILING_COMMAND_QUEUED>(&error);
+
+    if (error != CL_SUCCESS) {
+      return std::nullopt;
+    }
+
+    sample.end = marker.getProfilingInfo<CL_PROFILING_COMMAND_END>(&error);
+
+    if (error != CL_SUCCESS) {
+      return std::nullopt;
+    }
+  }
+
+  return detail::SelectProfilingTimebase(
+    {.numer = base.numer, .denom = base.denom}, samples, resolution);
+}
+
+/*!
+ * \brief Reports the nanosecond fallback for one selected device.
+ *
+ * \param[in] device Device whose profiling period could not be verified.
+ */
+auto WarnUnverifiedTiming(GGEMSOpenCLDevice const &device) noexcept -> void {
+  try {
+    GGEMS_WARN("OpenCL",
+               "Unverified event timing on platform {}, device {}. "
+               "Assuming nanoseconds.",
+               device.GetPlatformIndex(), device.GetDeviceIndex());
+  } catch (...) {
+    std::fputs("Unverified OpenCL event timing. Assuming nanoseconds.\n",
+               stderr);
+  }
+}
+
+/*!
+ * \brief Identifies a device clock with one optional retry.
+ *
+ * \param[in] context Newly created context for the selected device.
+ * \return Verified period or the standard nanosecond fallback.
+ */
+[[nodiscard]] auto
+MeasureProfilingTimebase(GGEMSOpenCLContext const &context) noexcept
+  -> detail::ProfilingTimebase {
+  for (auto const gap :
+       {std::chrono::microseconds{500}, std::chrono::microseconds{2'000}}) {
+    try {
+      if (auto const period = ProbeProfilingClock(context, gap)) {
+        return *period;
+      }
+    } catch (...) {
+      // Keep optional probe failures outside the fatal initialization path.
+      continue;
+    }
+  }
+  WarnUnverifiedTiming(context.GetDevice());
+  return {};
+}
+#endif
 
 // =============================================================================
 // =============================================================================
@@ -592,6 +731,12 @@ auto GGEMSOpenCL::Initialize() -> void {
     CreateContexts();
     is_initialized_ = !contexts_.empty();
 
+#ifdef __APPLE__
+    if (is_initialized_) {
+      InitProfilingTimebases();
+    }
+#endif
+
     GGEMS_INFOEX("OpenCL", 2, "OpenCL backend ready.");
   } catch (ggems::core::GGEMSExceptionBase &) {
     std::terminate();
@@ -613,6 +758,42 @@ auto GGEMSOpenCL::CreateContexts() -> void {
 
   GGEMS_INFOEX("OpenCL", 2, "{} OpenCL context(s) created.", contexts_.size());
 }
+
+#ifdef __APPLE__
+// -----------------------------------------------------------------------------
+
+auto GGEMSOpenCL::InitProfilingTimebases() noexcept -> void {
+  try {
+    profiling_timebases_.reserve(contexts_.size());
+  } catch (...) {
+    for (auto const &context : contexts_) {
+      WarnUnverifiedTiming(context.GetDevice());
+    }
+    return;
+  }
+
+  for (auto const &context : contexts_) {
+    profiling_timebases_.push_back({
+      .device = context.GetDevice().GetDeviceNative()(),
+      .period = MeasureProfilingTimebase(context),
+    });
+  }
+
+  published_clocks.store(profiling_timebases_, std::memory_order_release);
+}
+
+// -----------------------------------------------------------------------------
+
+auto detail::DeviceTimebase(cl_device_id device) noexcept -> ProfilingTimebase {
+  for (auto const &clock : published_clocks.load(std::memory_order_acquire)) {
+    if (clock.device == device) {
+      return clock.period;
+    }
+  }
+
+  return {};
+}
+#endif
 
 // -----------------------------------------------------------------------------
 

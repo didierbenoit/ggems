@@ -7,8 +7,8 @@ ggems.start("term")
 try:
     # --------------------------------------------------------------------------
     opencl = ggems.opencl.GGEMSOpenCL()
-    opencl.set_worker_count(1048576)
-    opencl.select_devices("1")
+    opencl.set_worker_count(2_097_152)
+    opencl.select_devices("0")
     opencl.initialize()
 
     # --------------------------------------------------------------------------

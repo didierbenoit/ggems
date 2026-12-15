@@ -40,11 +40,10 @@ namespace ggems::ocl {
 /*!
  * \brief Stores timestamp and duration information for one OpenCL kernel event.
  *
- * All integer values use canonical picoseconds. Timestamps refer to the device
- * profiling clock, not simulation time or the host steady clock. Nanosecond
- * values and differences saturate independently at uint64_t maximum when
- * conversion cannot fit; valid indicates successful queries and timestamp
- * ordering, not absence of saturation.
+ * All values use canonical picoseconds on the device profiling clock.
+ * Raw timestamps and raw differences are converted independently, rounded
+ * to nearest with ties up and saturated at uint64_t maximum. A valid record
+ * can contain saturated timestamps and representable durations.
  */
 struct GGEMSOpenCLKernelTiming {
   /*! \brief Event queued timestamp. */
@@ -112,11 +111,14 @@ public:
    *
    * Requires a completed event with profiling information available. A failed
    * query or ordering check leaves the previous timing record unchanged.
-   * Recording does not wait for the event.
+   * Recording is independent of Start() and Stop() and never waits for the
+   * event. On Apple, any queue on a selected device uses that device's
+   * period after initialization. Events on other devices or before
+   * initialization retain the standard nanosecond interpretation.
    *
-   * \throws ggems::core::GGEMSFatal If any profiling query fails.
-   * \throws ggems::core::GGEMSRecoverable If queued, submitted, started, and
-   * ended timestamps are not nondecreasing.
+   * \throws ggems::core::GGEMSFatal If a profiling, queue or device query
+   * fails.
+   * \throws ggems::core::GGEMSRecoverable If the raw timestamps decrease.
    */
   auto RecordKernelEvent(cl::Event const &event) -> void;
 

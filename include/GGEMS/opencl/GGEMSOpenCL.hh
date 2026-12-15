@@ -37,6 +37,10 @@
 #include <memory>
 #include <cstdint>
 
+#ifdef __APPLE__
+#include "GGEMS/opencl/detail/GGEMSOpenCLProfiling.hh"
+#endif
+
 #include "GGEMS/logging/GGEMSLogMacros.hh"
 #include "GGEMS/opencl/GGEMSOpenCLProgram.hh"
 
@@ -163,6 +167,10 @@ public:
    * pointers and references to them. Creating the contexts also freezes the
    * device selection; see SelectDevices().
    *
+   * On Apple, initialization identifies each selected device clock once
+   * and publishes all periods together. An unverified clock triggers a
+   * warning and retains the OpenCL nanosecond default.
+   *
    * Calling this method again once the backend is initialized keeps the active
    * contexts, and the program cache, unchanged.
    *
@@ -247,6 +255,11 @@ private:
    */
   auto CreateContexts() -> void;
 
+#ifdef __APPLE__
+  /*! \brief Measures and publishes the selected device clock periods. */
+  auto InitProfilingTimebases() noexcept -> void;
+#endif
+
   /*!
    * \brief Resolves selector expressions into the devices they designate.
    *
@@ -306,5 +319,10 @@ private:
 
   /*! \brief Number of OpenCL workers used per transport workload. */
   std::uint32_t worker_count_{2'097'152};
+
+#ifdef __APPLE__
+  /*! \brief Device periods retained unchanged after publication. */
+  std::vector<detail::DeviceClock> profiling_timebases_;
+#endif
 };
 } // namespace ggems::ocl
