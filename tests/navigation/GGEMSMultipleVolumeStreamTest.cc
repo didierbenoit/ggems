@@ -423,6 +423,23 @@ auto MeshTrace(ocl::GGEMSOpenCLContext &context,
 }
 
 /*!
+ * \brief Loads the production analytical Transport kernel with tracing.
+ * \param[in] context Selected OpenCL device context.
+ * \param[in] random Engine supplying the kernel build definition.
+ * \return Instrumented program with the ordinary analytical build options.
+ */
+auto AnalyticTrace(ocl::GGEMSOpenCLContext &context,
+                   random::GGEMSRandom const &random) -> cl::Program const & {
+  std::filesystem::path const root{GGEMS_TEST_KERNEL_ROOT};
+  auto const &production = ocl::GGEMSOpenCL::GetInstance().GetOrCreateProgram(
+    context, root / "transport", "particle_stream_transport",
+    std::format("-I{} {} -DGGEMS_ENABLE_TRANSPORT_OBSERVER=1",
+                root.generic_string(), random.GetKernelBuildDefinition()));
+  return test::GetAnalyticTraceProgram(test::InstrumentStream(root),
+                                       production.GetBuildOptions());
+}
+
+/*!
  * \brief Compares a device Transport trace with independent crossing data.
  *
  * \param[in] context Selected OpenCL device context.
@@ -553,23 +570,47 @@ auto CheckFixture(ocl::GGEMSOpenCLContext &context, cl::Program const &program,
 // Checks owner transitions across distinct occurrences and shared profiles.
 TEST_F(GGEMSNavigationDeviceTest,
        MultipleOccurrencesPreservePhysicalIntervals) {
-  std::filesystem::path const root{GGEMS_TEST_KERNEL_ROOT};
-  auto const instrumented = test::InstrumentStream(root);
-  auto const cases = Cases();
-  {
-    auto &context = ggems::test::GetSelectedOpenCLContext();
-    SCOPED_TRACE(context.GetDevice().GetName());
-    random::GGEMSRandom random;
-    random.SetEngine("philox").SetSeed(91231U);
-    auto const &production = ocl::GGEMSOpenCL::GetInstance().GetOrCreateProgram(
-      context, root / "transport", "particle_stream_transport",
-      std::format("-I{} {} -DGGEMS_ENABLE_TRANSPORT_OBSERVER=1",
-                  root.generic_string(), random.GetKernelBuildDefinition()));
-    auto const &program =
-      test::GetAnalyticTraceProgram(instrumented, production.GetBuildOptions());
-    for (auto const &fixture : cases) {
-      CheckFixture(context, program, random, fixture);
+  auto &context = test::GetSelectedOpenCLContext();
+  SCOPED_TRACE(context.GetDevice().GetName());
+  random::GGEMSRandom random;
+  random.SetEngine("philox").SetSeed(91231U);
+  auto const &program = AnalyticTrace(context, random);
+  for (auto const &fixture : Cases()) {
+    CheckFixture(context, program, random, fixture);
+  }
+}
+
+// The +X ray passes 100 um from the cylinder axis. A rotation about that
+// axis preserves the 10 um outer radius.
+TEST_F(GGEMSNavigationDeviceTest,
+       RemoteRayMissesRotatedConsInFlatAndNestedScenes) {
+  auto &context = test::GetSelectedOpenCLContext();
+  SCOPED_TRACE(context.GetDevice().GetName());
+  random::GGEMSRandom random;
+  random.SetEngine("philox").SetSeed(91231U);
+  auto const &program = AnalyticTrace(context, random);
+  geometry::GGEMSCons cylinder;
+  cylinder.SetNegativeZRadii(0_um, 10_um)
+    .SetPositiveZRadii(0_um, 10_um)
+    .SetLength(20_um)
+    .SetRotation(0_deg, 0_deg, 72_deg)
+    .SetMaterial(materials::builtins::BuildBuiltInMaterial("Aluminum"));
+  for (bool const nested : {false, true}) {
+    Fixture fixture{.name = nested ? "nested" : "flat",
+                    .world = World(),
+                    .start = {-330, 0.1, 0},
+                    .crossings = {}};
+    fixture.world.SetSize(1000_mm, 1000_mm, 1000_mm);
+    if (nested) {
+      auto mother = Box({0, 0, 0});
+      mother.SetSize(800_mm, 40_mm, 40_mm);
+      fixture.world.AddVolume(mother).AddVolume(cylinder, 1U);
+      fixture.initial_owner = 1U;
+      fixture.crossings.push_back({730, 0U});
+    } else {
+      fixture.world.AddVolume(cylinder).AddVolume(Box({0, 20, 0}));
     }
+    CheckFixture(context, program, random, fixture);
   }
 }
 

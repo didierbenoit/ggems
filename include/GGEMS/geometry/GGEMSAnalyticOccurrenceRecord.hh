@@ -30,6 +30,7 @@
 
 #pragma once
 
+#include <array>
 #include <cstdint>
 
 namespace ggems::geometry {
@@ -42,7 +43,8 @@ enum class GGEMSOccurrenceFamily : std::uint32_t {
 };
 
 /*!
- * \brief Stores 24-byte family references and physical hierarchy links.
+ * \brief Stores hierarchy links, family references, and analytical World
+ * bounds.
  *
  * Multi-occurrence, voxelized, and mesh scene auxiliary buffers begin with
  * occurrence_count descriptors. Physical VolumeID is the descriptor index
@@ -72,6 +74,33 @@ struct GGEMSAnalyticOccurrenceRecord {
 
   /*! \brief Physical geometry family selected by record_index. */
   GGEMSOccurrenceFamily family{GGEMSOccurrenceFamily::Analytic};
+
+  /*! \brief Inclusive analytical lower corner in global FP32 pm. */
+  std::array<float, 3U> minimum_pm{};
+
+  /*! \brief Inclusive analytical upper corner in global FP32 pm. */
+  std::array<float, 3U> maximum_pm{};
+
+  /*!
+   * \brief On the first sibling, byte offset of the collection's BVH root.
+   * Zero selects direct sibling traversal.
+   */
+  std::uint32_t sibling_bvh_offset{0};
+};
+
+/*! \brief Bounds a partition of one immediate analytical sibling collection. */
+struct GGEMSAnalyticBVHNode {
+  /*! \brief Inclusive lower corner in global FP32 pm. */
+  std::array<float, 3U> minimum_pm;
+
+  /*! \brief Auxiliary byte offset of two child nodes or a leaf's VolumeIDs. */
+  std::uint32_t first_offset;
+
+  /*! \brief Inclusive upper corner in global FP32 pm. */
+  std::array<float, 3U> maximum_pm;
+
+  /*! \brief Number of consecutive physical VolumeIDs, or zero for a branch. */
+  std::uint32_t count;
 };
 
 } // namespace ggems::geometry

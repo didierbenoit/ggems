@@ -29,6 +29,7 @@
 
 #include <array>
 #include <algorithm>
+#include <bit>
 #include <cmath>
 #include <cstring>
 #include <numbers>
@@ -214,14 +215,29 @@ auto PlaceRecipeVolume(ggems::geometry::detail::GGEMSVolumeRecipe const &recipe,
   return placed;
 }
 
-/*! \brief Immutable FP32 surface envelope used only during host admission. */
+/*!
+ * brief Packed surface geometry for admission and occurrence bound
+ * construction.
+ */
 struct SurfaceScale {
   /*! \brief Absolute posed surface envelope along World X/Y/Z, in pm. */
   std::array<double, 3U> envelope_pm{};
+
+  /*! \brief Signed analytical support before surface and arithmetic padding. */
+  std::array<double, 3U> minimum_pm{};
+
+  /*! \brief Opposite signed corner, in the same global frame. */
+  std::array<double, 3U> maximum_pm{};
+
+  /*! \brief Upper bound on XYZ amplification of independent plane errors. */
+  std::array<double, 3U> plane_projection{};
+
   /*! \brief World-axis envelope expansion per unit local surface half-band. */
   std::array<double, 3U> band_projection{1.0, 1.0, 1.0};
+
   /*! \brief Smallest required interior, bore, or wall half-width in pm. */
   double minimum_half_extent_pm{0.0};
+
   /*! \brief Largest local coordinate scale used for FP32 spacing, in pm. */
   float local_scale_pm{0.0F};
 };
@@ -299,10 +315,15 @@ BuildSurfaceScale(ggems::geometry::GGEMSBox const &box,
   for (std::size_t axis = 0U; axis < 3U; ++axis) {
     scale.envelope_pm[axis] = std::abs(position[axis]);
     scale.band_projection[axis] = 0.0;
+
     for (std::size_t column = 0U; column < 3U; ++column) {
       scale.envelope_pm[axis] += std::abs(rows[axis][column]) * extent[column];
       scale.band_projection[axis] += std::abs(rows[axis][column]);
     }
+
+    auto const radius = scale.envelope_pm[axis] - std::abs(position[axis]);
+    scale.minimum_pm[axis] = position[axis] - radius;
+    scale.maximum_pm[axis] = position[axis] + radius;
   }
 
   return scale;
@@ -326,6 +347,18 @@ BuildSurfaceScale(ggems::geometry::GGEMSSphere const &sphere,
         std::abs(static_cast<double>(pose.center_x_pm)) + radius,
         std::abs(static_cast<double>(pose.center_y_pm)) + radius,
         std::abs(static_cast<double>(pose.center_z_pm)) + radius,
+      },
+    .minimum_pm =
+      {
+        static_cast<double>(pose.center_x_pm) - radius,
+        static_cast<double>(pose.center_y_pm) - radius,
+        static_cast<double>(pose.center_z_pm) - radius,
+      },
+    .maximum_pm =
+      {
+        static_cast<double>(pose.center_x_pm) + radius,
+        static_cast<double>(pose.center_y_pm) + radius,
+        static_cast<double>(pose.center_z_pm) + radius,
       },
     .minimum_half_extent_pm = radius,
     .local_scale_pm = radius,
@@ -385,6 +418,8 @@ BuildCurvedSurfaceScale(ggems::geometry::GGEMSBoxPoseRecord const &pose,
                     ((y * extent[1]) * (y * extent[1])) +
                     ((z * extent[2]) * (z * extent[2])));
     scale.envelope_pm[axis] = std::abs(position[axis]) + radius;
+    scale.minimum_pm[axis] = position[axis] - radius;
+    scale.maximum_pm[axis] = position[axis] + radius;
     scale.band_projection[axis] = cylinder
                                     ? std::sqrt((x * x) + (y * y)) + std::abs(z)
                                     : std::abs(x) + std::abs(y) + std::abs(z);
@@ -600,6 +635,9 @@ BuildSurfaceScale(ggems::geometry::GGEMSEllipsoid const &ellipsoid,
     .local_scale_pm = record.half_length_pm,
   };
 
+  scale.minimum_pm.fill(std::numeric_limits<double>::infinity());
+  scale.maximum_pm.fill(-std::numeric_limits<double>::infinity());
+
   for (auto const sign_z : {-1.0F, 1.0F}) {
     auto const z = sign_z * record.half_length_pm;
     auto const &lower_y = record.sides[0];
@@ -628,40 +666,74 @@ BuildSurfaceScale(ggems::geometry::GGEMSEllipsoid const &ellipsoid,
 
     for (std::size_t side_y = 0U; side_y < 2U; ++side_y) {
       auto const &plane_y = record.sides[side_y];
+
       auto const y =
         (plane_y.offset_pm - (plane_y.normal_z * z)) / plane_y.normal_y;
+
       auto const band_y =
         (1.0F - (plane_y.normal_z * sign_z)) / plane_y.normal_y;
+
       auto const edge_left =
         (lower_x.offset_pm - (lower_x.normal_y * y) - (lower_x.normal_z * z)) /
         lower_x.normal_x;
+
       auto const edge_right =
         (upper_x.offset_pm - (upper_x.normal_y * y) - (upper_x.normal_z * z)) /
         upper_x.normal_x;
+
       auto const edge_margin =
         (edge_right - edge_left) * 0.5F *
         std::min(std::abs(lower_x.normal_x), std::abs(upper_x.normal_x));
+
       scale.minimum_half_extent_pm = std::min(scale.minimum_half_extent_pm,
                                               static_cast<double>(edge_margin));
+
       for (std::size_t side_x = 2U; side_x < 4U; ++side_x) {
         auto const &plane_x = record.sides[side_x];
+
         auto const x = (plane_x.offset_pm - (plane_x.normal_y * y) -
                         (plane_x.normal_z * z)) /
                        plane_x.normal_x;
+
         auto const band_x =
           (1.0F - (plane_x.normal_y * band_y) - (plane_x.normal_z * sign_z)) /
           plane_x.normal_x;
+
+        // Backward error in the packed plane equations can move each face
+        // independently. Bound the triangular corner solve in Z, Y, X order.
+        auto const error_y =
+          (1.0 + std::abs(plane_y.normal_z)) / std::abs(plane_y.normal_y);
+
+        auto const error_x = (1.0 + (std::abs(plane_x.normal_y) * error_y) +
+                              std::abs(plane_x.normal_z)) /
+                             std::abs(plane_x.normal_x);
+
         scale.local_scale_pm =
           std::max({scale.local_scale_pm, std::abs(x), std::abs(y)});
 
         for (std::size_t axis = 0U; axis < 3U; ++axis) {
           auto const &row = rows[axis];
+
           auto const coordinate =
             position[axis] + (row[0] * x) + (row[1] * y) + (row[2] * z);
+
+          scale.minimum_pm[axis] =
+            std::min(scale.minimum_pm[axis], static_cast<double>(coordinate));
+
+          scale.maximum_pm[axis] =
+            std::max(scale.maximum_pm[axis], static_cast<double>(coordinate));
+
+          scale.plane_projection[axis] =
+            std::max(scale.plane_projection[axis],
+                     (std::abs(row[0]) * error_x) +
+                       (std::abs(row[1]) * error_y) + std::abs(row[2]));
+
           auto const expansion =
             (row[0] * band_x) + (row[1] * band_y) + (row[2] * sign_z);
+
           scale.envelope_pm[axis] = std::max(
             scale.envelope_pm[axis], static_cast<double>(std::abs(coordinate)));
+
           scale.band_projection[axis] =
             std::max(scale.band_projection[axis],
                      static_cast<double>(std::abs(expansion)));
@@ -1170,6 +1242,168 @@ auto SampleAdmissionSolid(AdmissionSolid &solid) -> void {
 
 namespace ggems::geometry {
 
+namespace {
+/*! \brief Maximum analytical occurrences in one scene BVH leaf. */
+constexpr std::uint64_t k_occurrences_per_leaf = 4U;
+
+/*!
+ * \brief Sizes a complete sibling index before partitioning its physical IDs.
+ * \param[in] count Number of analytical siblings in a mesh-free collection.
+ * \return Node and ID bytes, or zero for a direct scan.
+ */
+auto SiblingBVHBytes(std::uint64_t count) -> std::uint64_t {
+  if (count <= k_occurrences_per_leaf) {
+    return 0U;
+  }
+
+  // At this complete level, each median partition contains at least four
+  // IDs. Each group receiving a fifth ID splits exactly once more.
+  auto const groups = std::bit_floor(count / k_occurrences_per_leaf);
+  auto const splits =
+    std::min(groups, count - (groups * k_occurrences_per_leaf));
+  auto const nodes = (2U * (groups + splits)) - 1U;
+
+  return (nodes * sizeof(GGEMSAnalyticBVHNode)) +
+         (count * sizeof(std::uint32_t));
+}
+
+/*!
+ * \brief Reserves one sibling collection's immutable nodes and VolumeIDs.
+ * \param[in,out] occurrences Linked physical descriptors in insertion order.
+ * \param[in] first_child First physical child, or zero for an empty collection.
+ * \param[in,out] byte_count Next available byte in the auxiliary buffer.
+ * \throws core::GGEMSRecoverable If the tree exceeds the device offset domain.
+ */
+auto ReserveSiblingBVH(std::span<GGEMSAnalyticOccurrenceRecord> occurrences,
+                       std::uint32_t first_child, std::size_t &byte_count)
+  -> void {
+  std::size_t count = 0U;
+
+  for (auto id = first_child; id != 0U;) {
+    auto const &child = occurrences[id - 1U];
+    if (child.family == GGEMSOccurrenceFamily::Mesh) {
+      return;
+    }
+
+    count += child.family == GGEMSOccurrenceFamily::Analytic ? 1U : 0U;
+    id = child.next_sibling_id;
+  }
+
+  auto const bytes = SiblingBVHBytes(count);
+  if (bytes != 0U) {
+    if (byte_count + bytes > std::numeric_limits<std::uint32_t>::max()) {
+      throw core::GGEMSRecoverable(
+        "Analytical auxiliary data exceeds the 32-bit byte-offset domain.");
+    }
+
+    occurrences[first_child - 1U].sibling_bvh_offset =
+      static_cast<std::uint32_t>(byte_count);
+
+    byte_count += static_cast<std::size_t>(bytes);
+  }
+}
+
+/*!
+ * \brief Packs a median BVH over the prepared outer bounds of one collection.
+ * \param[in] occurrences Linked physical descriptors with final global bounds.
+ * \param[in] first_child First sibling with a reserved tree.
+ * \param[out] data Size-checked auxiliary buffer receiving nodes and IDs.
+ */
+auto PackSiblingBVH(std::span<GGEMSAnalyticOccurrenceRecord const> occurrences,
+                    std::uint32_t first_child, std::span<std::byte> data)
+  -> void {
+  std::vector<std::uint32_t> ids;
+
+  for (auto id = first_child; id != 0U;) {
+    auto const &child = occurrences[id - 1U];
+
+    if (child.family == GGEMSOccurrenceFamily::Analytic) {
+      ids.push_back(id);
+    }
+
+    id = child.next_sibling_id;
+  }
+
+  auto const root = occurrences[first_child - 1U].sibling_bvh_offset;
+  auto next_pair = root + sizeof(GGEMSAnalyticBVHNode);
+  auto const id_bytes = ids.size() * sizeof(ids.front());
+  auto const id_offset = root + SiblingBVHBytes(ids.size()) - id_bytes;
+
+  auto const center_sum = [&](std::uint32_t id, std::size_t axis) -> double {
+    auto const &bounds = occurrences[id - 1U];
+    return static_cast<double>(bounds.minimum_pm[axis]) +
+           bounds.maximum_pm[axis];
+  };
+
+  auto const partition = [&](auto const &self, std::span<std::uint32_t> group,
+                             std::size_t offset) -> void {
+    auto const &first = occurrences[group.front() - 1U];
+    GGEMSAnalyticBVHNode node{
+      .minimum_pm = first.minimum_pm,
+      .first_offset = 0U,
+      .maximum_pm = first.maximum_pm,
+      .count = 0U,
+    };
+
+    std::size_t axis = 0U;
+    double widest = -1.0;
+
+    for (std::size_t dim = 0U; dim < node.minimum_pm.size(); ++dim) {
+      double low = center_sum(group.front(), dim);
+      double high = low;
+
+      for (auto const id : group.subspan(1U)) {
+        auto const &bounds = occurrences[id - 1U];
+
+        node.minimum_pm[dim] =
+          std::min(node.minimum_pm[dim], bounds.minimum_pm[dim]);
+        node.maximum_pm[dim] =
+          std::max(node.maximum_pm[dim], bounds.maximum_pm[dim]);
+
+        auto const center = center_sum(id, dim);
+
+        low = std::min(low, center);
+        high = std::max(high, center);
+      }
+
+      if (high - low > widest) {
+        widest = high - low;
+        axis = dim;
+      }
+    }
+
+    if (group.size() <= k_occurrences_per_leaf) {
+      std::ranges::sort(group);
+
+      auto const first_id = static_cast<std::size_t>(group.data() - ids.data());
+
+      node.first_offset = static_cast<std::uint32_t>(
+        id_offset + (first_id * sizeof(ids.front())));
+      node.count = static_cast<std::uint32_t>(group.size());
+    } else {
+      auto const middle = group.size() / 2U;
+
+      std::ranges::nth_element(
+        group, group.begin() + static_cast<std::ptrdiff_t>(middle), {},
+        [&](std::uint32_t id) -> std::pair<double, std::uint32_t> {
+          return {center_sum(id, axis), id};
+        });
+
+      auto const left = next_pair;
+
+      next_pair += 2U * sizeof(node);
+      node.first_offset = static_cast<std::uint32_t>(left);
+
+      self(self, group.first(middle), left);
+      self(self, group.subspan(middle), left + sizeof(node));
+    }
+    std::memcpy(data.data() + offset, &node, sizeof(node));
+  };
+  partition(partition, ids, root);
+  std::memcpy(data.data() + id_offset, ids.data(), id_bytes);
+}
+} // namespace
+
 GGEMSWorld::GGEMSWorld(std::string name) : name_(std::move(name)) {}
 
 // -----------------------------------------------------------------------------
@@ -1451,12 +1685,13 @@ auto GGEMSWorld::AddOccurrence(Volume volume, std::uint32_t parent_volume_id)
 
 // -----------------------------------------------------------------------------
 
-auto GGEMSWorld::ValidateBatchCapacity(detail::GGEMSVolumeRecipe const &recipe,
+auto GGEMSWorld::ValidateBatchCapacity(std::uint32_t parent_volume_id,
+                                       detail::GGEMSVolumeRecipe const &recipe,
                                        std::size_t total) const -> void {
   auto constexpr limit = std::numeric_limits<std::uint32_t>::max();
 
-  // Count descriptor, pose, shared-profile and crossing requirements without
-  // materializing repeated occurrences. All limits are existing record limits.
+  // Count descriptors, poses, profiles, sibling trees and crossings before
+  // materializing repeated occurrences.
   std::uint64_t bytes =
     total > 1U ? total * sizeof(GGEMSAnalyticOccurrenceRecord) : 0U;
 
@@ -1499,11 +1734,28 @@ auto GGEMSWorld::ValidateBatchCapacity(detail::GGEMSVolumeRecipe const &recipe,
     }
   };
 
+  std::vector<std::uint32_t> child_counts(volumes_.size() + 1U);
+  child_counts[parent_volume_id] = recipe.count;
+
+  bool world_has_mesh = false;
+
   for (auto const &existing : volumes_) {
     if (auto const *volume = std::get_if<Volume>(&existing.volume)) {
+      ++child_counts[existing.parent_volume_id];
       std::visit([&](auto const &shape) -> void { account(shape, 1U); },
                  *volume);
+    } else if (std::holds_alternative<GGEMSMesh>(existing.volume)) {
+      world_has_mesh = true;
     }
+  }
+
+  // Imported meshes are direct World children and keep that collection linear.
+  if (world_has_mesh) {
+    child_counts[0] = 0U;
+  }
+
+  for (auto const count : child_counts) {
+    bytes += SiblingBVHBytes(count);
   }
 
   auto const plan = [&](auto const &self, detail::GGEMSVolumeRecipe const &item,
@@ -1511,7 +1763,15 @@ auto GGEMSWorld::ValidateBatchCapacity(detail::GGEMSVolumeRecipe const &recipe,
     multiplicity *= item.count;
     std::visit(
       [&](auto const &shape) -> void {
+        std::size_t children = 0U;
+
+        for (auto const &child : shape.GetChildRecipes()) {
+          children += child.count;
+        }
+
+        bytes += multiplicity * SiblingBVHBytes(children);
         account(shape, multiplicity);
+
         for (auto const &child : shape.GetChildRecipes()) {
           self(self, child, multiplicity);
         }
@@ -1610,7 +1870,7 @@ auto GGEMSWorld::AttachRecipe(detail::GGEMSVolumeRecipe const &recipe,
       "Expanded occurrences exceed host address capacity.");
   }
 
-  ValidateBatchCapacity(recipe, total);
+  ValidateBatchCapacity(parent_volume_id, recipe, total);
 
   auto candidate = *this;
   candidate.volumes_.reserve(total);
@@ -2420,6 +2680,39 @@ auto GGEMSWorld::BuildAuxiliaryLayout() const -> AuxiliaryLayout {
     } else {
       occurrence.record_index = analytic_index++;
 
+      auto const pose = BuildOccurrencePose(index);
+
+      auto const scale = std::visit(
+        [&](auto const &shape) -> SurfaceScale {
+          return BuildSurfaceScale(shape, pose);
+        },
+        GetVolume(index));
+
+      auto const world_spacing = WorldSpacingPM(half_extent_pm_);
+      auto const tolerance = RequiredTolerancePM(scale, world_spacing);
+
+      // Budget four FP32 roundings along each origin-subtraction/dot path
+      // and the loss of orthogonality when packing a rigid basis. Apply a
+      // second budget through the geometry's local-to-global band expansion.
+      // These are static geometry margins; ray root errors depend on the ray.
+      double const roundoff =
+        64.0 * std::max(world_spacing, SurfaceSpacingPM(scale));
+
+      for (std::size_t axis = 0U; axis < 3U; ++axis) {
+        auto const projection =
+          std::max(scale.band_projection[axis], scale.plane_projection[axis]);
+
+        auto const margin = ((tolerance + roundoff) * projection) + roundoff;
+
+        occurrence.minimum_pm[axis] =
+          std::nextafter(static_cast<float>(scale.minimum_pm[axis] - margin),
+                         -std::numeric_limits<float>::infinity());
+
+        occurrence.maximum_pm[axis] =
+          std::nextafter(static_cast<float>(scale.maximum_pm[axis] + margin),
+                         std::numeric_limits<float>::infinity());
+      }
+
       if (!std::holds_alternative<GGEMSSphere>(GetVolume(index))) {
         occurrence.auxiliary_offset =
           static_cast<std::uint32_t>(layout.byte_count);
@@ -2443,6 +2736,13 @@ auto GGEMSWorld::BuildAuxiliaryLayout() const -> AuxiliaryLayout {
   }
 
   AppendPolyhedraProfiles(layout);
+
+  ReserveSiblingBVH(layout.occurrences, first_world_child, layout.byte_count);
+
+  for (auto const &parent : layout.occurrences) {
+    ReserveSiblingBVH(layout.occurrences, parent.first_child_id,
+                      layout.byte_count);
+  }
 
   if (layout.byte_count > std::numeric_limits<std::uint32_t>::max()) {
     throw core::GGEMSRecoverable(
@@ -2730,6 +3030,11 @@ auto GGEMSWorld::BuildAnalyticAuxiliaryBuffer(
                 sizeof(GGEMSAnalyticOccurrenceRecord));
 
   for (std::size_t index = 0U; index < volumes_.size(); ++index) {
+    if (layout.occurrences[index].sibling_bvh_offset != 0U) {
+      PackSiblingBVH(layout.occurrences, static_cast<std::uint32_t>(index + 1U),
+                     data);
+    }
+
     if (auto const *mesh = GetMeshVolume(index)) {
       auto const &link = layout.occurrences[index];
       auto const [source, offset] =
