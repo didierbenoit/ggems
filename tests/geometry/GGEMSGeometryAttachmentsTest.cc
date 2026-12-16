@@ -44,6 +44,8 @@
 
 #include <gtest/gtest.h>
 
+#include "GGEMSVoxelizedTestFixture.hh"
+
 #include "GGEMS/GGEMSException.hh"
 #include "GGEMS/GGEMSRun.hh"
 #include "GGEMS/geometry/GGEMSAnalyticOccurrenceRecord.hh"
@@ -60,6 +62,7 @@
 #include "GGEMS/geometry/GGEMSTrd.hh"
 #include "GGEMS/geometry/GGEMSTubs.hh"
 #include "GGEMS/geometry/GGEMSVolumeAuthoring.hh"
+#include "GGEMS/geometry/GGEMSVoxelizedVolume.hh"
 #include "GGEMS/geometry/GGEMSWorld.hh"
 #include "GGEMS/geometry/GGEMSWorldRecord.hh"
 #include "GGEMS/geometry/detail/GGEMSVolumeRecipe.hh"
@@ -390,6 +393,172 @@ TEST(GGEMSGeometryAttachments, RejectsInvalidAttachmentsWithoutConsumingChild) {
   EXPECT_NO_THROW(attachments.AddVolume(world, incomplete));
   EXPECT_EQ(world->GetVolumeCount(), 6U);
   EXPECT_NO_THROW(world->Validate());
+}
+
+TEST(GGEMSGeometryAttachments, PriorityIsLocalToEachRepeatedSubtree) {
+  GGEMSGeometryAttachments attachments;
+  auto world = MakeWorld();
+  ggems::test::GGEMSVoxelizedTestFixture const files{{2U, 2U, 2U}, "10 10 10"};
+  auto grid = std::make_shared<GGEMSVoxelizedVolume>(files.Import());
+  attachments.AddVolume(world, grid);
+  auto block = MakeShape<GGEMSBox>(2_mm);
+  block->SetPosition(MakePositionPM(5'000'000'000LL, 0, 0));
+  auto first = MakeShape<GGEMSBox>(1_mm, "Crystal");
+  auto second = MakeShape<GGEMSBox>(1_mm, "Crystal");
+  second->SetMaterial(BuildBuiltInMaterial("Aluminum"));
+  attachments.AddVolume(block, first);
+  block->SetPriorityOver(*grid);
+  auto conflicting = *block;
+  conflicting.AddVolume(*second);
+  EXPECT_THROW(world->CircularRepeater(conflicting, 2U, GGEMSRepeatAxis::Z),
+               GGEMSRecoverable);
+  // The earlier detached capture must still contain two unordered crystals.
+  second->SetPriorityOver(*first);
+  EXPECT_THROW(world->CircularRepeater(conflicting, 2U, GGEMSRepeatAxis::Z),
+               GGEMSRecoverable);
+  attachments.AddVolume(block, second);
+  EXPECT_THROW(
+    attachments.LinearRepeater(world, block, 2U, 2_mm, GGEMSRepeatAxis::X),
+    GGEMSRecoverable);
+  ASSERT_EQ(world->GetVolumeCount(), 1U);
+  EXPECT_FALSE(world->HasPriorities());
+  attachments.CircularRepeater(world, block, 2U, GGEMSRepeatAxis::Z);
+  ASSERT_EQ(world->GetVolumeCount(), 7U);
+  for (auto root : {2U, 5U}) {
+    EXPECT_EQ(world->GetParentVolumeId(root - 1U), 0U);
+    EXPECT_EQ(world->GetParentVolumeId(root), root);
+    EXPECT_EQ(world->GetParentVolumeId(root + 1U), root);
+    EXPECT_EQ(world->GetVolumeMaterial(root)->GetName(), "Water");
+    EXPECT_EQ(world->GetVolumeMaterial(root + 1U)->GetName(), "Aluminum");
+    EXPECT_TRUE(world->HasPriorityOver(root, 1U));
+    EXPECT_TRUE(world->HasPriorityOver(root + 1U, 1U));
+    EXPECT_TRUE(world->HasPriorityOver(root + 2U, 1U));
+    EXPECT_TRUE(world->HasPriorityOver(root + 2U, root + 1U));
+  }
+  EXPECT_FALSE(world->HasPriorityOver(2U, 5U));
+  EXPECT_FALSE(world->HasPriorityOver(5U, 2U));
+  EXPECT_FALSE(world->HasPriorityOver(4U, 6U));
+  EXPECT_FALSE(world->HasPriorityOver(7U, 3U));
+  auto ambiguous = MakeShape<GGEMSBox>(1_mm);
+  ambiguous->SetPosition(MakePositionPM(50'000'000'000LL, 0, 0))
+    .SetPriorityOver(*block);
+  EXPECT_THROW(attachments.AddVolume(world, ambiguous), GGEMSRecoverable);
+  EXPECT_EQ(world->GetVolumeCount(), 7U);
+}
+
+TEST(GGEMSGeometryAttachments, PriorityRejectsForeignTargetsAndAllowsRetry) {
+  GGEMSGeometryAttachments attachments;
+  auto world = MakeWorld();
+  auto other = MakeWorld();
+  auto target = MakeShape<GGEMSBox>(4_mm, "Patient");
+  auto mother = MakeShape<GGEMSBox>(3_mm);
+  mother->SetPriorityOver(*target);
+  EXPECT_THROW(attachments.AddVolume(world, mother), GGEMSRecoverable);
+  attachments.AddVolume(world, target);
+  attachments.AddVolume(other, MakeShape<GGEMSBox>(4_mm, "Patient"));
+  EXPECT_THROW(attachments.AddVolume(other, mother), GGEMSRecoverable);
+  auto copy = std::make_shared<GGEMSWorld>(*world);
+  EXPECT_THROW(attachments.AddVolume(copy, mother), GGEMSRecoverable);
+  EXPECT_FALSE(copy->HasPriorities());
+  ASSERT_NO_THROW(attachments.AddVolume(world, mother));
+  auto daughter = MakeShape<GGEMSBox>(2_mm);
+  daughter->SetPosition(MakePositionPM(2'000'000'000LL, 0, 0));
+  EXPECT_THROW(attachments.AddVolume(mother, daughter), GGEMSRecoverable);
+  daughter->SetPosition({});
+  attachments.AddVolume(mother, daughter);
+  attachments.AddVolume(daughter, MakeShape<GGEMSBox>(1_mm));
+  ASSERT_EQ(world->GetVolumeCount(), 4U);
+  EXPECT_TRUE(world->HasPriorityOver(3U, 1U));
+  EXPECT_TRUE(world->HasPriorityOver(4U, 1U));
+}
+
+TEST(GGEMSGeometryAttachments, PriorityRejectsUnrelatedCapturesOfOneTarget) {
+  auto target = MakeShape<GGEMSBox>(1_mm);
+  auto higher = MakeShape<GGEMSBox>(1_mm);
+  auto mother = MakeShape<GGEMSBox>(4_mm);
+  mother->SetPosition(MakePositionPM(20'000'000'000LL, 0, 0));
+  higher->SetPriorityOver(*target);
+  mother->AddVolume(*target).AddVolume(*higher);
+  auto world = MakeWorld();
+  world->AddVolume(*target);
+  EXPECT_THROW(world->AttachVolume(*mother), GGEMSRecoverable);
+  EXPECT_EQ(world->GetVolumeCount(), 1U);
+  EXPECT_FALSE(world->HasPriorities());
+}
+
+TEST(GGEMSGeometryAttachments, PriorityTracksOneLiveTargetAcrossReuse) {
+  auto target = MakeShape<GGEMSBox>(1_mm);
+  auto higher = MakeShape<GGEMSBox>(2_mm);
+  auto original = MakeWorld();
+  auto previous = MakeWorld();
+  previous->AddVolume(*target);
+  original->AttachLiveVolume(*target);
+  higher->SetPriorityOver(*target);
+  EXPECT_THROW(previous->AttachVolume(*higher), GGEMSRecoverable);
+  original->AttachVolume(*higher);
+  EXPECT_TRUE(original->HasPriorityOver(2U, 1U));
+
+  original.reset();
+  auto next = MakeWorld();
+  next->AttachLiveVolume(*target);
+  EXPECT_THROW(next->AttachVolume(*higher), GGEMSRecoverable);
+  EXPECT_EQ(next->GetVolumeCount(), 1U);
+  EXPECT_FALSE(next->HasPriorities());
+}
+
+TEST(GGEMSGeometryAttachments, PriorityRejectsDirectAndInheritedCycles) {
+  auto first = MakeShape<GGEMSBox>(2_mm);
+  auto second = MakeShape<GGEMSBox>(2_mm);
+  second->SetPosition(MakePositionPM(6'000'000'000LL, 0, 0));
+  auto child = MakeShape<GGEMSBox>(1_mm);
+  child->SetPriorityOver(*second);
+  first->AddVolume(*child);
+  auto top = MakeShape<GGEMSBox>(12_mm);
+  top->AddVolume(*second).AddVolume(*first);
+  auto world = MakeWorld();
+  world->AttachVolume(*top);
+  EXPECT_TRUE(world->HasPriorityOver(4U, 2U));
+  EXPECT_FALSE(world->HasPriorityOver(3U, 2U));
+
+  second->SetPriorityOver(*first);
+  for (bool direct : {false, true}) {
+    if (direct) {
+      first->ClearChildRecipes();
+      first->SetPriorityOver(*second);
+    }
+    auto invalid = MakeShape<GGEMSBox>(12_mm);
+    invalid->AddVolume(*first).AddVolume(*second);
+    auto rejected = MakeWorld();
+    EXPECT_THROW(rejected->AttachVolume(*invalid), GGEMSRecoverable);
+    EXPECT_EQ(rejected->GetVolumeCount(), 0U);
+    EXPECT_FALSE(rejected->HasPriorities());
+  }
+}
+
+TEST(GGEMSGeometryAttachments, PriorityBlocksTransportBeforeDeviceSetup) {
+  for (bool retained : {false, true}) {
+    auto world = MakeWorld();
+    auto lower = MakeShape<GGEMSBox>(4_mm);
+    auto higher = MakeShape<GGEMSBox>(1_mm);
+    world->AddVolume(*lower);
+    ggems::core::GGEMSRun run;
+    if (retained) {
+      run.SetWorld(world);
+    }
+    higher->SetPriorityOver(*lower);
+    world->AddVolume(*higher);
+    ASSERT_NO_THROW(world->Validate());
+    if (!retained) {
+      run.SetWorld(world);
+    }
+    // Missing random or OpenCL configuration must not mask this guard.
+    try {
+      run.Initialize();
+      FAIL() << "Hybrid transport requires device owner resolution.";
+    } catch (GGEMSRecoverable const &error) {
+      EXPECT_TRUE(std::string_view{error.what()}.contains("priorit"));
+    }
+  }
 }
 
 // Allows a surviving solid to be reused after its former parent expires.

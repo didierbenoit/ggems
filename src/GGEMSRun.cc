@@ -479,6 +479,11 @@ auto GGEMSRun::Initialize() -> void {
       "GGEMSRun::Initialize called more than once.");
   }
 
+  if (world_ && world_->HasPriorities()) {
+    throw GGEMSRecoverable("Geometry priorities require hybrid navigation, "
+                           "which is not yet available.");
+  }
+
   for (auto const &source : sources_) {
     if (source == nullptr) {
       throw ggems::core::GGEMSInternal(

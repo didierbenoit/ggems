@@ -108,6 +108,51 @@ TEST(GGEMSAnalyticOccurrences,
   EXPECT_NO_THROW(separated.Validate());
 }
 
+TEST(GGEMSAnalyticOccurrences, PriorityOrdersOnlyComparableOverlaps) {
+  auto patient = Box(0);
+  auto tumor = Box(30'000'000'000LL);
+  auto implant = Box(7'000'000'000LL);
+  EXPECT_THROW(patient.SetPriorityOver(patient), GGEMSRecoverable);
+  auto world = World();
+  world.AddVolume(patient);
+  EXPECT_EQ(&tumor.SetPriorityOver(patient), &tumor);
+  world.AddVolume(tumor);
+  // Only the two endpoints of the chain intersect.
+  implant.SetPriorityOver(tumor).SetPriorityOver(tumor);
+  world.AddVolume(implant);
+  ASSERT_NO_THROW(world.Validate());
+  EXPECT_TRUE(world.HasPriorityOver(3U, 1U));
+  EXPECT_FALSE(world.HasPriorityOver(1U, 3U));
+
+  auto peer = Box(6'000'000'000LL);
+  peer.SetPriorityOver(patient);
+  EXPECT_THROW(world.AttachVolume(peer), GGEMSRecoverable);
+  EXPECT_EQ(world.GetVolumeCount(), 3U);
+  peer.SetPriorityOver(implant);
+  ASSERT_NO_THROW(world.AttachVolume(peer));
+  EXPECT_TRUE(world.HasPriorityOver(4U, 2U));
+}
+
+TEST(GGEMSAnalyticOccurrences, PrioritySurvivesMotionAndWorldCopies) {
+  auto patient = Box(0);
+  auto implant = Box(20'000'000'000LL);
+  auto world = World();
+  world.AttachLiveVolume(patient);
+  implant.SetPriorityOver(patient);
+  world.AttachLiveVolume(implant);
+  world.FreezeStructure();
+  EXPECT_TRUE(world.HasPriorityOver(2U, 1U));
+  EXPECT_THROW(implant.SetPriorityOver(patient), GGEMSRecoverable);
+  EXPECT_THROW(world.AddVolume(Box(60'000'000'000LL)), GGEMSRecoverable);
+  implant.SetPosition(MakePositionPM(7'000'000'000LL, 0, 0));
+  ASSERT_NO_THROW(world.Validate());
+  auto const snapshot = world;
+  implant.SetPosition(MakePositionPM(99'000'000'000LL, 0, 0));
+  EXPECT_THROW(world.Validate(), GGEMSRecoverable);
+  ASSERT_NO_THROW(snapshot.Validate());
+  EXPECT_TRUE(snapshot.HasPriorityOver(2U, 1U));
+}
+
 // Preserves each occurrence's authored pose and material after caller mutation.
 TEST(GGEMSAnalyticOccurrences, CopiesOccurrencePoseAndMaterialIndependently) {
   auto world = World();

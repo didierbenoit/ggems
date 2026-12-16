@@ -52,7 +52,12 @@ void BindRun(py::module_ &module) {
     .def("run", &ggems::core::GGEMSRun::Run,
          py::call_guard<py::gil_scoped_release>())
 
-    .def("initialize", &ggems::core::GGEMSRun::Initialize)
+    .def("initialize", &ggems::core::GGEMSRun::Initialize,
+         R"doc(Initialize the completed scene and freeze its structure.
+
+Worlds with declared priorities are rejected until hybrid transport is
+available, including declarations captured after set_world().
+)doc")
 
     .def("update_geometry", &ggems::core::GGEMSRun::UpdateGeometry,
          "Validate and upload the attached poses between runs.")
@@ -64,7 +69,12 @@ void BindRun(py::module_ &module) {
     .def("set_observer", &ggems::core::GGEMSRun::SetObserver,
          py::arg("observer"))
 
-    .def("set_world", &ggems::core::GGEMSRun::SetWorld, py::arg("world"))
+    .def("set_world", &ggems::core::GGEMSRun::SetWorld, py::arg("world"),
+         R"doc(Validate and retain this World, including any priority relations.
+
+Finish authoring before initialize(). Priority scenes currently support
+host validation only.
+)doc")
 
     .def(
       "set_time",

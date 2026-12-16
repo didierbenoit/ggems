@@ -59,6 +59,7 @@
 #include "GGEMS/geometry/GGEMSTrap.hh"
 #include "GGEMS/geometry/GGEMSRotation3D.hh"
 #include "GGEMS/geometry/GGEMSVolumeAuthoring.hh"
+#include "GGEMS/geometry/GGEMSRigidPose.hh"
 #include "GGEMS/geometry/GGEMSVoxelizedVolume.hh"
 #include "GGEMS/geometry/GGEMSVoxelizedVolumeRecord.hh"
 #include "GGEMS/geometry/detail/GGEMSVolumeRecipe.hh"
@@ -1461,8 +1462,15 @@ GGEMSWorld::GGEMSWorld(std::string name) : name_(std::move(name)) {}
 GGEMSWorld::GGEMSWorld(GGEMSWorld const &other)
     : name_(other.name_), half_extent_pm_(other.half_extent_pm_),
       material_(other.material_), volumes_(other.volumes_),
+      priorities_(other.priorities_),
       repeater_recipes_(other.repeater_recipes_),
-      authored_groups_(other.authored_groups_) {}
+      authored_groups_(other.authored_groups_) {
+  // A copy owns the resolved graph, never the original's attachment handles.
+  for (auto &occurrence : volumes_) {
+    occurrence.priority = {};
+    occurrence.live_source.reset();
+  }
+}
 
 // -----------------------------------------------------------------------------
 
@@ -1488,9 +1496,11 @@ auto GGEMSWorld::operator=(GGEMSWorld &&other) -> GGEMSWorld & {
     half_extent_pm_ = other.half_extent_pm_;
     material_ = std::move(other.material_);
     volumes_ = std::move(other.volumes_);
+    priorities_ = std::move(other.priorities_);
     repeater_recipes_ = std::move(other.repeater_recipes_);
     authored_groups_ = std::move(other.authored_groups_);
   }
+
   return *this;
 }
 
@@ -1563,86 +1573,90 @@ auto GGEMSWorld::SetMaterial(core::materials::GGEMSMaterial material)
 
 // -----------------------------------------------------------------------------
 
-auto GGEMSWorld::AddVolume(GGEMSBox box, std::uint32_t parent_volume_id)
+auto GGEMSWorld::AddVolume(GGEMSBox const &box, std::uint32_t parent_volume_id)
   -> GGEMSWorld & {
-  return AddOccurrence(std::move(box), parent_volume_id);
+  return AddOccurrence(box, box.CapturePriority(), parent_volume_id);
 }
 
 // -----------------------------------------------------------------------------
 
-auto GGEMSWorld::AddVolume(GGEMSSphere sphere, std::uint32_t parent_volume_id)
-  -> GGEMSWorld & {
-  return AddOccurrence(std::move(sphere), parent_volume_id);
-}
-
-// -----------------------------------------------------------------------------
-
-auto GGEMSWorld::AddVolume(GGEMSTubs tubs, std::uint32_t parent_volume_id)
-  -> GGEMSWorld & {
-  return AddOccurrence(std::move(tubs), parent_volume_id);
-}
-
-// -----------------------------------------------------------------------------
-
-auto GGEMSWorld::AddVolume(GGEMSEllipsoid ellipsoid,
+auto GGEMSWorld::AddVolume(GGEMSSphere const &sphere,
                            std::uint32_t parent_volume_id) -> GGEMSWorld & {
-  return AddOccurrence(std::move(ellipsoid), parent_volume_id);
+  return AddOccurrence(sphere, sphere.CapturePriority(), parent_volume_id);
 }
 
 // -----------------------------------------------------------------------------
 
-auto GGEMSWorld::AddVolume(GGEMSTrd trd, std::uint32_t parent_volume_id)
-  -> GGEMSWorld & {
-  return AddOccurrence(std::move(trd), parent_volume_id);
-}
-
-// -----------------------------------------------------------------------------
-
-auto GGEMSWorld::AddVolume(GGEMSTrap trap, std::uint32_t parent_volume_id)
-  -> GGEMSWorld & {
-  return AddOccurrence(std::move(trap), parent_volume_id);
-}
-
-// -----------------------------------------------------------------------------
-
-auto GGEMSWorld::AddVolume(GGEMSCons cons, std::uint32_t parent_volume_id)
-  -> GGEMSWorld & {
-  return AddOccurrence(std::move(cons), parent_volume_id);
-}
-
-// -----------------------------------------------------------------------------
-
-auto GGEMSWorld::AddVolume(GGEMSPolyhedra polyhedra,
+auto GGEMSWorld::AddVolume(GGEMSTubs const &tubs,
                            std::uint32_t parent_volume_id) -> GGEMSWorld & {
-  return AddOccurrence(std::move(polyhedra), parent_volume_id);
+  return AddOccurrence(tubs, tubs.CapturePriority(), parent_volume_id);
 }
 
 // -----------------------------------------------------------------------------
 
-auto GGEMSWorld::AddVolume(GGEMSMesh volume) -> GGEMSWorld & {
-  return AttachVolume(std::move(volume));
+auto GGEMSWorld::AddVolume(GGEMSEllipsoid const &ellipsoid,
+                           std::uint32_t parent_volume_id) -> GGEMSWorld & {
+  return AddOccurrence(ellipsoid, ellipsoid.CapturePriority(),
+                       parent_volume_id);
 }
 
 // -----------------------------------------------------------------------------
 
-auto GGEMSWorld::AttachVolume(GGEMSMesh volume, std::uint32_t parent_volume_id)
+auto GGEMSWorld::AddVolume(GGEMSTrd const &trd, std::uint32_t parent_volume_id)
   -> GGEMSWorld & {
-  return AttachImport(
-    {.volume = std::move(volume), .parent_volume_id = parent_volume_id});
+  return AddOccurrence(trd, trd.CapturePriority(), parent_volume_id);
 }
 
 // -----------------------------------------------------------------------------
 
-auto GGEMSWorld::AddVolume(GGEMSVoxelizedVolume volume) -> GGEMSWorld & {
-  return AttachVolume(std::move(volume));
+auto GGEMSWorld::AddVolume(GGEMSTrap const &trap,
+                           std::uint32_t parent_volume_id) -> GGEMSWorld & {
+  return AddOccurrence(trap, trap.CapturePriority(), parent_volume_id);
 }
 
 // -----------------------------------------------------------------------------
 
-auto GGEMSWorld::AttachVolume(GGEMSVoxelizedVolume volume,
+auto GGEMSWorld::AddVolume(GGEMSCons const &cons,
+                           std::uint32_t parent_volume_id) -> GGEMSWorld & {
+  return AddOccurrence(cons, cons.CapturePriority(), parent_volume_id);
+}
+
+// -----------------------------------------------------------------------------
+
+auto GGEMSWorld::AddVolume(GGEMSPolyhedra const &polyhedra,
+                           std::uint32_t parent_volume_id) -> GGEMSWorld & {
+  return AddOccurrence(polyhedra, polyhedra.CapturePriority(),
+                       parent_volume_id);
+}
+
+// -----------------------------------------------------------------------------
+
+auto GGEMSWorld::AddVolume(GGEMSMesh const &volume) -> GGEMSWorld & {
+  return AttachVolume(volume);
+}
+
+// -----------------------------------------------------------------------------
+
+auto GGEMSWorld::AttachVolume(GGEMSMesh const &volume,
                               std::uint32_t parent_volume_id) -> GGEMSWorld & {
-  return AttachImport(
-    {.volume = std::move(volume), .parent_volume_id = parent_volume_id});
+  return AttachImport({.volume = volume,
+                       .parent_volume_id = parent_volume_id,
+                       .priority = volume.CapturePriority()});
+}
+
+// -----------------------------------------------------------------------------
+
+auto GGEMSWorld::AddVolume(GGEMSVoxelizedVolume const &volume) -> GGEMSWorld & {
+  return AttachVolume(volume);
+}
+
+// -----------------------------------------------------------------------------
+
+auto GGEMSWorld::AttachVolume(GGEMSVoxelizedVolume const &volume,
+                              std::uint32_t parent_volume_id) -> GGEMSWorld & {
+  return AttachImport({.volume = volume,
+                       .parent_volume_id = parent_volume_id,
+                       .priority = volume.CapturePriority()});
 }
 
 // -----------------------------------------------------------------------------
@@ -1676,30 +1690,46 @@ auto GGEMSWorld::AttachImport(Occurrence occurrence) -> GGEMSWorld & {
         : std::make_shared<GGEMSMeshBVH const>(BuildMeshBVH(data));
   }
 
-  auto candidate = *this;
-
   occurrence.authored_group_id =
     static_cast<std::uint32_t>(volumes_.size() + 1U);
-  candidate.volumes_.push_back(std::move(occurrence));
 
-  candidate.Validate();
-
-  volumes_.push_back(std::move(candidate.volumes_.back()));
-
+  AppendOccurrence(std::move(occurrence), true);
   return *this;
 }
 
 // -----------------------------------------------------------------------------
 
-auto GGEMSWorld::AddOccurrence(Volume volume, std::uint32_t parent_volume_id)
-  -> GGEMSWorld & {
+auto GGEMSWorld::AppendOccurrence(Occurrence occurrence, bool validate_scene)
+  -> void {
+  if (!validate_scene && !HasPriorities() && !occurrence.priority.targets) {
+    volumes_.push_back(std::move(occurrence));
+    return;
+  }
+
+  auto candidate = *this;
+  candidate.volumes_.push_back(std::move(occurrence));
+  candidate.CompilePriorities(volumes_);
+
+  if (validate_scene) {
+    candidate.Validate();
+  }
+
+  volumes_.push_back(std::move(candidate.volumes_.back()));
+  priorities_.swap(candidate.priorities_);
+}
+
+// -----------------------------------------------------------------------------
+
+auto GGEMSWorld::AddOccurrence(Volume volume,
+                               detail::GGEMSVolumePriority priority,
+                               std::uint32_t parent_volume_id) -> GGEMSWorld & {
   RequireEditableStructure();
   if (std::visit([](auto const &shape)
                    -> bool { return shape.GetDescendantCount() != 0U; },
                  volume)) {
-    return AttachBatch(std::move(volume), 1U, units::Length{0},
-                       GGEMSRepeatAxis::X, detail::GGEMSRepeatKind::Single,
-                       parent_volume_id);
+    return AttachBatch(std::move(volume), std::move(priority), 1U,
+                       units::Length{0}, GGEMSRepeatAxis::X,
+                       detail::GGEMSRepeatKind::Single, parent_volume_id);
   }
 
   if (parent_volume_id > volumes_.size()) {
@@ -1724,11 +1754,14 @@ auto GGEMSWorld::AddOccurrence(Volume volume, std::uint32_t parent_volume_id)
 
   std::visit([](auto const &shape) -> void { shape.Validate(); }, volume);
 
-  volumes_.push_back({
-    .volume = std::move(volume),
-    .parent_volume_id = parent_volume_id,
-    .authored_group_id = static_cast<std::uint32_t>(volumes_.size() + 1U),
-  });
+  AppendOccurrence(
+    {
+      .volume = std::move(volume),
+      .parent_volume_id = parent_volume_id,
+      .priority = std::move(priority),
+      .authored_group_id = static_cast<std::uint32_t>(volumes_.size() + 1U),
+    },
+    false);
 
   return *this;
 }
@@ -1832,12 +1865,14 @@ auto GGEMSWorld::ValidateBatchCapacity(std::uint32_t parent_volume_id,
 
 // -----------------------------------------------------------------------------
 
-auto GGEMSWorld::AttachBatch(Volume volume, std::uint32_t count,
-                             units::Length pitch, GGEMSRepeatAxis axis,
-                             detail::GGEMSRepeatKind kind,
+auto GGEMSWorld::AttachBatch(Volume volume,
+                             detail::GGEMSVolumePriority priority,
+                             std::uint32_t count, units::Length pitch,
+                             GGEMSRepeatAxis axis, detail::GGEMSRepeatKind kind,
                              std::uint32_t parent_volume_id) -> GGEMSWorld & {
   auto child = std::make_shared<detail::GGEMSAuthoredVolume const>(
-    detail::GGEMSAuthoredVolume{.volume = std::move(volume)});
+    detail::GGEMSAuthoredVolume{.volume = std::move(volume),
+                                .priority = std::move(priority)});
 
   if (kind == detail::GGEMSRepeatKind::Linear) {
     return AttachRecipe(
@@ -1857,13 +1892,16 @@ auto GGEMSWorld::AttachBatch(Volume volume, std::uint32_t count,
 
 // -----------------------------------------------------------------------------
 
-auto GGEMSWorld::AttachBatch(Volume volume, std::array<std::uint32_t, 3> count,
+auto GGEMSWorld::AttachBatch(Volume volume,
+                             detail::GGEMSVolumePriority priority,
+                             std::array<std::uint32_t, 3> count,
                              std::array<units::Length, 3> pitch,
                              std::uint32_t parent_volume_id) -> GGEMSWorld & {
   return AttachRecipe(
     detail::MakeLinearRecipe(
       std::make_shared<detail::GGEMSAuthoredVolume const>(
-        detail::GGEMSAuthoredVolume{.volume = std::move(volume)}),
+        detail::GGEMSAuthoredVolume{.volume = std::move(volume),
+                                    .priority = std::move(priority)}),
       count, pitch),
     parent_volume_id);
 }
@@ -1977,6 +2015,7 @@ auto GGEMSWorld::AttachRecipe(detail::GGEMSVolumeRecipe const &recipe,
       candidate.volumes_.push_back({
         .volume = std::move(placed),
         .parent_volume_id = parent,
+        .priority = item.child->priority,
         .repeater_group_id = repeater_group_id,
         .repeater_recipe_id = repeater_recipe_id,
         .authored_group_id = authored_group_id,
@@ -1992,14 +2031,19 @@ auto GGEMSWorld::AttachRecipe(detail::GGEMSVolumeRecipe const &recipe,
   };
 
   expand(expand, recipe, parent_volume_id);
+  candidate.CompilePriorities(volumes_);
   candidate.Validate();
+
   // Preserve live pose ownership in the existing prefix.
   volumes_.reserve(total);
+
   for (auto index = volumes_.size(); index < total; ++index) {
     volumes_.push_back(std::move(candidate.volumes_[index]));
   }
+
   repeater_recipes_.swap(candidate.repeater_recipes_);
   authored_groups_.swap(candidate.authored_groups_);
+  priorities_.swap(candidate.priorities_);
 
   return *this;
 }
@@ -2142,7 +2186,7 @@ auto GGEMSWorld::ValidateSimplePair(std::size_t first, std::size_t second) const
     }
   }
 
-  if (overlap) {
+  if (overlap && !OrderedPair(first, second)) {
     throw core::GGEMSRecoverable(std::format(
       "Analytical occurrences {} and {} have overlapping interiors.",
       first + 1U, second + 1U));
@@ -2366,14 +2410,17 @@ auto GGEMSWorld::ValidateHierarchy() const -> void {
 
       auto const band = left.tolerance + right.tolerance;
 
-      if (std::ranges::any_of(left.samples,
-                              [&](auto const &sample) -> bool {
-                                return AdmissionContains(right, sample.position,
-                                                         -band);
-                              }) ||
-          std::ranges::any_of(right.samples, [&](auto const &sample) -> bool {
-            return AdmissionContains(left, sample.position, -band);
-          })) {
+      bool const penetration =
+        std::ranges::any_of(left.samples,
+                            [&](auto const &sample) -> bool {
+                              return AdmissionContains(right, sample.position,
+                                                       -band);
+                            }) ||
+        std::ranges::any_of(right.samples, [&](auto const &sample) -> bool {
+          return AdmissionContains(left, sample.position, -band);
+        });
+
+      if (penetration && !OrderedPair(first, second)) {
         throw core::GGEMSRecoverable(std::format(
           "Analytical occurrences {} and {} have overlapping interiors "
           "(bounded sampling diagnostic).",

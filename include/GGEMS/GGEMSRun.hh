@@ -122,9 +122,11 @@ public:
    * Population mode and energy become immutable after successful
    * initialization; counts and poses may still change between runs.
    * Activity-driven sources require a time schedule.
+   * Geometry priorities are host-only until hybrid navigation is available.
+   * Initialize checks the retained World before any device preparation.
    *
    * \throws GGEMSRecoverable If already initialized, required runtime resources
-   * are missing, or source configuration is invalid.
+   * are missing, the World has priorities, or source configuration is invalid.
    * \throws GGEMSInternal If an attached source is null.
    * \throws GGEMSFatal If an OpenCL resource operation fails.
    */

@@ -58,6 +58,7 @@
 #include "GGEMS/geometry/GGEMSRotation3D.hh"
 #include "GGEMS/geometry/GGEMSWorldRecord.hh"
 #include "GGEMS/geometry/GGEMSVolumeAuthoring.hh"
+#include "GGEMS/geometry/GGEMSRigidPose.hh"
 #include "GGEMS/geometry/GGEMSMesh.hh"
 #include "GGEMS/geometry/GGEMSVoxelizedVolume.hh"
 #include "GGEMS/geometry/GGEMSVoxelizedVolumeRecord.hh"
@@ -118,10 +119,13 @@ struct GGEMSVoxelizedSceneData {
  * Voxelized imports are direct World children with one physical identity and
  * no single Material. Their posed outer boxes must fit the closed World bounds.
  * Compact labels and poses compile into immutable device location assets.
- * Voxel overlap certification, boundary traversal, and visualization remain
- * deferred. Descendants must fit in their immediate parent's physical support
- * and replace its medium there. Sibling interiors must be disjoint; surface
- * contact is permitted. There is no automatic overlap correction.
+ * Descendants must fit in their immediate parent's physical support and
+ * replace its medium there. Detected sibling penetrations require explicit
+ * or transitive priority. Contact needs no declaration. SetPriorityOver()
+ * must precede capture of the higher volume. The lower source must identify
+ * one placement per applicable recipe copy at admission. Copies preserve
+ * compiled relations independently of the original authoring handles.
+ * Hybrid execution remains unavailable until device ownership is implemented.
  * BuildAnalyticDeviceRecords() compiles the occurrences into tagged device
  * records with shared variable profile data. The World packs the device-visible
  * GGEMSWorldRecord and offers Contains() for static validation of authored
@@ -282,9 +286,9 @@ public:
    * \return This World for chained configuration.
    * \throws GGEMSRecoverable If the Box is incomplete.
    * Also rejects an absent parent, physical depth above four, or exhausted
-   * IDs.
+   * IDs. Priority targets must resolve unambiguously without cycles.
    */
-  auto AddVolume(GGEMSBox box, std::uint32_t parent_volume_id = 0U)
+  auto AddVolume(GGEMSBox const &box, std::uint32_t parent_volume_id = 0U)
     -> GGEMSWorld &;
 
   /*!
@@ -297,9 +301,9 @@ public:
    * \return This World for chained configuration.
    * \throws GGEMSRecoverable If Sphere is incomplete.
    * Also rejects an absent parent, physical depth above four, or exhausted
-   * IDs.
+   * IDs. Priority targets must resolve unambiguously without cycles.
    */
-  auto AddVolume(GGEMSSphere sphere, std::uint32_t parent_volume_id = 0U)
+  auto AddVolume(GGEMSSphere const &sphere, std::uint32_t parent_volume_id = 0U)
     -> GGEMSWorld &;
 
   /*!
@@ -312,9 +316,9 @@ public:
    * \return This World for chained configuration.
    * \throws GGEMSRecoverable If the tube is incomplete.
    * Also rejects an absent parent, physical depth above four, or exhausted
-   * IDs.
+   * IDs. Priority targets must resolve unambiguously without cycles.
    */
-  auto AddVolume(GGEMSTubs tubs, std::uint32_t parent_volume_id = 0U)
+  auto AddVolume(GGEMSTubs const &tubs, std::uint32_t parent_volume_id = 0U)
     -> GGEMSWorld &;
 
   /*!
@@ -327,10 +331,10 @@ public:
    * \return This World for chained configuration.
    * \throws GGEMSRecoverable If the ellipsoid is incomplete.
    * Also rejects an absent parent, physical depth above four, or exhausted
-   * IDs.
+   * IDs. Priority targets must resolve unambiguously without cycles.
    */
-  auto AddVolume(GGEMSEllipsoid ellipsoid, std::uint32_t parent_volume_id = 0U)
-    -> GGEMSWorld &;
+  auto AddVolume(GGEMSEllipsoid const &ellipsoid,
+                 std::uint32_t parent_volume_id = 0U) -> GGEMSWorld &;
 
   /*!
    * \brief Copies one complete Trd into the World.
@@ -342,9 +346,9 @@ public:
    * \return This World for chained configuration.
    * \throws GGEMSRecoverable If the solid is incomplete.
    * Also rejects an absent parent, physical depth above four, or exhausted
-   * IDs.
+   * IDs. Priority targets must resolve unambiguously without cycles.
    */
-  auto AddVolume(GGEMSTrd trd, std::uint32_t parent_volume_id = 0U)
+  auto AddVolume(GGEMSTrd const &trd, std::uint32_t parent_volume_id = 0U)
     -> GGEMSWorld &;
 
   /*!
@@ -357,9 +361,9 @@ public:
    * \return This World for chained configuration.
    * \throws GGEMSRecoverable If Trap admission fails.
    * Also rejects an absent parent, physical depth above four, or exhausted
-   * IDs.
+   * IDs. Priority targets must resolve unambiguously without cycles.
    */
-  auto AddVolume(GGEMSTrap trap, std::uint32_t parent_volume_id = 0U)
+  auto AddVolume(GGEMSTrap const &trap, std::uint32_t parent_volume_id = 0U)
     -> GGEMSWorld &;
 
   /*!
@@ -372,9 +376,9 @@ public:
    * \return This World for chained configuration.
    * \throws GGEMSRecoverable If Cons admission fails.
    * Also rejects an absent parent, physical depth above four, or exhausted
-   * IDs.
+   * IDs. Priority targets must resolve unambiguously without cycles.
    */
-  auto AddVolume(GGEMSCons cons, std::uint32_t parent_volume_id = 0U)
+  auto AddVolume(GGEMSCons const &cons, std::uint32_t parent_volume_id = 0U)
     -> GGEMSWorld &;
 
   /*!
@@ -387,10 +391,10 @@ public:
    * \return This World for chained configuration.
    * \throws GGEMSRecoverable If profile admission fails.
    * Also rejects an absent parent, physical depth above four, or exhausted
-   * IDs.
+   * IDs. Priority targets must resolve unambiguously without cycles.
    */
-  auto AddVolume(GGEMSPolyhedra polyhedra, std::uint32_t parent_volume_id = 0U)
-    -> GGEMSWorld &;
+  auto AddVolume(GGEMSPolyhedra const &polyhedra,
+                 std::uint32_t parent_volume_id = 0U) -> GGEMSWorld &;
 
   /*!
    * \brief Captures one immutable voxelized import directly under World.
@@ -400,7 +404,7 @@ public:
    * is invalid, or the posed outer box extends outside World. No occurrence
    * is published on failure.
    */
-  auto AddVolume(GGEMSVoxelizedVolume volume) -> GGEMSWorld &;
+  auto AddVolume(GGEMSVoxelizedVolume const &volume) -> GGEMSWorld &;
 
   /*!
    * \brief Captures a homogeneous mesh as one direct World child.
@@ -408,7 +412,7 @@ public:
    * \return This World after successful physical admission.
    * \throws GGEMSRecoverable If configuration or mesh admission fails.
    */
-  auto AddVolume(GGEMSMesh volume) -> GGEMSWorld &;
+  auto AddVolume(GGEMSMesh const &volume) -> GGEMSWorld &;
 
   /*!
    * \brief Captures a mesh through the ordinary physical attachment path.
@@ -417,8 +421,8 @@ public:
    * \return This World after successful physical admission.
    * \throws GGEMSRecoverable If configuration, parent or geometry is invalid.
    */
-  auto AttachVolume(GGEMSMesh volume, std::uint32_t parent_volume_id = 0U)
-    -> GGEMSWorld &;
+  auto AttachVolume(GGEMSMesh const &volume,
+                    std::uint32_t parent_volume_id = 0U) -> GGEMSWorld &;
 
   /*!
    * \brief Captures a voxelized import through the ordinary attachment path.
@@ -431,7 +435,7 @@ public:
    * box must fit the closed World bounds. Voxel overlap checks remain deferred;
    * this operation does not admit device execution.
    */
-  auto AttachVolume(GGEMSVoxelizedVolume volume,
+  auto AttachVolume(GGEMSVoxelizedVolume const &volume,
                     std::uint32_t parent_volume_id = 0U) -> GGEMSWorld &;
 
   /*!
@@ -446,18 +450,22 @@ public:
   template <class Child>
   auto AttachLiveVolume(Child &source, std::uint32_t parent_volume_id = 0U)
     -> GGEMSWorld & {
+    auto const root = volumes_.size();
     auto capture = source.CaptureForAttachment();
+    auto live_source = capture.CapturePriority().source;
 
     if constexpr (std::is_base_of_v<GGEMSVolumeAuthoring, Child>) {
-      auto const root = volumes_.size();
       AttachVolume(source, parent_volume_id);
       capture.ClearChildRecipes();
       std::get<Child>(std::get<Volume>(volumes_[root].volume)) =
         std::move(capture);
-      return *this;
     } else {
-      return AttachVolume(std::move(capture), parent_volume_id);
+      AttachImport({.volume = std::move(capture),
+                    .parent_volume_id = parent_volume_id,
+                    .priority = source.CapturePriority()});
     }
+    volumes_[root].live_source = std::move(live_source);
+    return *this;
   }
 
   /*!
@@ -477,7 +485,8 @@ public:
   template <class Child>
   auto AttachVolume(Child const &volume, std::uint32_t parent_volume_id = 0U)
     -> GGEMSWorld & {
-    return AttachBatch(Volume{volume}, 1U, units::Length{0}, GGEMSRepeatAxis::X,
+    return AttachBatch(Volume{volume}, volume.CapturePriority(), 1U,
+                       units::Length{0}, GGEMSRepeatAxis::X,
                        detail::GGEMSRepeatKind::Single, parent_volume_id);
   }
 
@@ -501,8 +510,8 @@ public:
   auto LinearRepeater(Child const &volume, std::uint32_t count,
                       units::Length pitch, GGEMSRepeatAxis axis,
                       std::uint32_t parent_volume_id = 0U) -> GGEMSWorld & {
-    return AttachBatch(Volume{volume}, count, pitch, axis,
-                       detail::GGEMSRepeatKind::Linear, parent_volume_id);
+    return AttachBatch(Volume{volume}, volume.CapturePriority(), count, pitch,
+                       axis, detail::GGEMSRepeatKind::Linear, parent_volume_id);
   }
 
   /*!
@@ -526,7 +535,8 @@ public:
   auto LinearRepeater(Child const &volume, std::array<std::uint32_t, 3> count,
                       std::array<units::Length, 3> pitch,
                       std::uint32_t parent_volume_id = 0U) -> GGEMSWorld & {
-    return AttachBatch(Volume{volume}, count, pitch, parent_volume_id);
+    return AttachBatch(Volume{volume}, volume.CapturePriority(), count, pitch,
+                       parent_volume_id);
   }
 
   /*!
@@ -541,14 +551,14 @@ public:
    * \throws core::GGEMSRecoverable If inputs, zero-radius multi-copy placement,
    * depth, capacity, or staged admission fail. A configured World is required.
    * \note Position and orientation both rotate by 2*pi*i/count. Expansion is
-   * host preparation; device navigation and its linear child scans are
-   * unchanged.
+   * host preparation. Each copy retains its captured declarations.
    */
   template <class Child>
   auto CircularRepeater(Child const &volume, std::uint32_t count,
                         GGEMSRepeatAxis axis,
                         std::uint32_t parent_volume_id = 0U) -> GGEMSWorld & {
-    return AttachBatch(Volume{volume}, count, units::Length{0}, axis,
+    return AttachBatch(Volume{volume}, volume.CapturePriority(), count,
+                       units::Length{0}, axis,
                        detail::GGEMSRepeatKind::Circular, parent_volume_id);
   }
 
@@ -592,6 +602,26 @@ public:
    * count, and their physical VolumeIDs are index + 1.
    */
   [[nodiscard]] auto GetVolumeCount() const noexcept -> std::size_t;
+
+  /*!
+   * \brief Reports whether this World requires hybrid owner resolution.
+   * \return True when any priority has been admitted, even across a gap.
+   */
+  [[nodiscard]] auto HasPriorities() const noexcept -> bool {
+    return !priorities_.empty();
+  }
+
+  /*!
+   * \brief Queries declared, inherited and transitive physical precedence.
+   *
+   * This host relation is independent of current poses and active materials.
+   * A shared parent or lower target alone confers no priority between peers.
+   * \param[in] higher One-based physical ID of the proposed higher volume.
+   * \param[in] lower One-based physical ID of the proposed lower volume.
+   * \return True for an ordered pair, false for World or absent IDs.
+   */
+  [[nodiscard]] auto HasPriorityOver(std::uint32_t higher,
+                                     std::uint32_t lower) const -> bool;
 
   /*!
    * \brief Returns the frozen hierarchy link of a physical occurrence.
@@ -756,21 +786,21 @@ public:
    * \brief Checks World configuration and physical hierarchy admission.
    *
    * Each daughter must fit within its mother's physical support, including
-   * hollow walls, and sibling interiors must be disjoint. Coincident surfaces
-   * and positive gaps are allowed. Exact simple checks and bounded surface
-   * samples reject detected violations; sampling is not an exhaustive proof.
+   * hollow walls. Detected sibling penetrations require comparable priorities.
+   * Coincident surfaces and positive gaps are allowed. Exact simple checks
+   * and bounded samples reject detected violations. Sampling is incomplete.
    * Users remain responsible for verifying the complete scene. All nominal
    * features must pass existing FP32 admission using the uploaded global pose.
    * Gaps within adjacent surface bands may behave as contact; admission does
    * not guarantee a distinct material interval for an unresolved gap.
    * Voxelized imports retain their constructor-validated payload and rigid
    * pose. Their outer boxes must fit the closed World bounds, and their cells
-   * must remain resolved under the shared FP32 profile. Voxel overlap checks
-   * and boundary traversal remain deferred.
+   * must remain resolved under the shared FP32 profile. The analytical pair
+   * tests do not certify voxel or mesh intersections.
    *
    * \throws GGEMSRecoverable If World size or Material is absent, detected
    * containment or automatic feature/band admission fails, or a checked
-   * overlap or device count/offset limit is encountered.
+   * unordered overlap or device count/offset limit is encountered.
    */
   auto Validate() const -> void;
 
@@ -900,6 +930,12 @@ private:
     /*! \brief Existing physical parent VolumeID, or zero for World. */
     std::uint32_t parent_volume_id;
 
+    /*! \brief Captured source for resolving subsequent priority targets. */
+    detail::GGEMSVolumePriority priority;
+
+    /*! \brief Unique target for declarations made after live attachment. */
+    detail::GGEMSVolumePriority::Source live_source{nullptr};
+
     /*! \brief Host-only repeater instance ID, or zero for an ordinary root. */
     std::uint32_t repeater_group_id{0U};
 
@@ -915,6 +951,37 @@ private:
 
   /*! \brief Owned occurrences in stable insertion/identity order. */
   std::vector<Occurrence> volumes_;
+
+  /*! \brief Sparse host adjacency for subtree entry and exit vertices. */
+  std::vector<std::vector<std::size_t>> priorities_;
+
+  /*! \brief Adds physical descent and ascent arcs for newly covered placements.
+   */
+  auto ExtendPriorityHierarchy() -> void;
+
+  /*!
+   * \brief Resolves new declarations before publishing a candidate.
+   * \param[in] existing Original prefix retaining this World's source tokens.
+   * \throws core::GGEMSRecoverable On missing, ambiguous or cyclic priority.
+   */
+  auto CompilePriorities(std::span<Occurrence const> existing) -> void;
+
+  /*!
+   * \brief Appends one placement with atomic priority admission.
+   * \param[in] occurrence Imported volume or simple analytical leaf.
+   * \param[in] validate_scene Check the whole scene for imported volumes.
+   * \throws core::GGEMSRecoverable On invalid priority or failed admission.
+   */
+  auto AppendOccurrence(Occurrence occurrence, bool validate_scene) -> void;
+
+  /*!
+   * \brief Tests both directions for a detected sibling penetration.
+   * \param[in] first Zero-based index of one sibling.
+   * \param[in] second Zero-based index of the other sibling.
+   * \return True if the pair has an unambiguous priority.
+   */
+  [[nodiscard]] auto OrderedPair(std::size_t first, std::size_t second) const
+    -> bool;
 
   /*!
    * \brief Owns immutable recipe tokens in World-local ID order, starting at
@@ -943,18 +1010,20 @@ private:
    * \brief Validates and appends one occurrence without modifying existing
    * ones.
    * \param[in] volume Complete local authoring value transferred into World.
+   * \param[in] priority Source and declarations at capture.
    * \param[in] parent_volume_id Existing parent identity, or zero for World.
    * \return This World for chained configuration.
    * \throws GGEMSRecoverable If shape admission, parent, depth or IDs are
    * invalid.
    */
-  auto AddOccurrence(Volume volume, std::uint32_t parent_volume_id)
-    -> GGEMSWorld &;
+  auto AddOccurrence(Volume volume, detail::GGEMSVolumePriority priority,
+                     std::uint32_t parent_volume_id) -> GGEMSWorld &;
 
   /*!
    * \brief Plans and admits an entire finite subtree batch before committing
    * it.
    * \param[in] volume Captured local root with immutable child descriptions.
+   * \param[in] priority Source and declarations at capture.
    * \param[in] count Number of repeated roots.
    * \param[in] pitch Linear center spacing in canonical pm; ignored for
    * circular.
@@ -965,20 +1034,23 @@ private:
    * \return This World after successful atomic attachment.
    * \throws core::GGEMSRecoverable If preparation or complete admission fails.
    */
-  auto AttachBatch(Volume volume, std::uint32_t count, units::Length pitch,
+  auto AttachBatch(Volume volume, detail::GGEMSVolumePriority priority,
+                   std::uint32_t count, units::Length pitch,
                    GGEMSRepeatAxis axis, detail::GGEMSRepeatKind kind,
                    std::uint32_t parent_volume_id) -> GGEMSWorld &;
 
   /*!
    * \brief Captures a Cartesian recipe for atomic World attachment.
    * \param[in] volume Local reference center, orientation and descendants.
+   * \param[in] priority Source and declarations at capture.
    * \param[in] count Positive X/Y/Z root counts.
    * \param[in] pitch Canonical X/Y/Z center spacings.
    * \param[in] parent_volume_id Existing physical parent identity.
    * \return This World after successful atomic attachment.
    * \throws core::GGEMSRecoverable If recipe or complete admission fails.
    */
-  auto AttachBatch(Volume volume, std::array<std::uint32_t, 3> count,
+  auto AttachBatch(Volume volume, detail::GGEMSVolumePriority priority,
+                   std::array<std::uint32_t, 3> count,
                    std::array<units::Length, 3> pitch,
                    std::uint32_t parent_volume_id) -> GGEMSWorld &;
 
@@ -1040,12 +1112,12 @@ private:
                                     float world_spacing) const -> float;
 
   /*!
-   * \brief Rejects exact nominal overlaps for simple direct World sibling
-   * pairs.
+   * \brief Checks exact nominal penetration for simple World siblings.
    * \param[in] first Zero-based index of the first physical occurrence.
    * \param[in] second Zero-based index of the second physical occurrence.
    * \pre Both indices are distinct and each occurrence passed ValidateVolume().
-   * \throws GGEMSRecoverable If identity-axis Boxes or coaxial Spheres overlap.
+   * \throws GGEMSRecoverable On unordered identity-axis Box or coaxial
+   * Sphere penetration.
    */
   auto ValidateSimplePair(std::size_t first, std::size_t second) const -> void;
 
