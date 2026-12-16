@@ -8,7 +8,7 @@ try:
     # --------------------------------------------------------------------------
     opencl = ggems.opencl.GGEMSOpenCL()
     opencl.set_worker_count(2_097_152)
-    opencl.select_devices("0")
+    opencl.select_devices("1")
     opencl.initialize()
 
     # --------------------------------------------------------------------------
@@ -32,7 +32,7 @@ try:
 
     # --------------------------------------------------------------------------
     # observer = (
-    #    ggems.observer.GGEMSTransportObserver().enable().capture_first_primaries(1_024)
+    #  ggems.observer.GGEMSTransportObserver().enable().capture_first_primaries(1_024)
     # )
 
     # --------------------------------------------------------------------------
@@ -64,14 +64,14 @@ try:
     gantry.circular_repeater(block, count=56, axis="Z")
 
     # --------------------------------------------------------------------------
-    # xcat = ggems.geometry.GGEMSVoxelizedVolume(
-    #    "XCAT Phantom", "validation/tmp/xcat.mhd", "validation/tmp/xcat_materials.txt"
-    # )
-    # xcat.set_position(0.0, 0.0, 0.0, "mm")
-    # xcat.set_rotation(0.0, 0.0, 0.0, "deg")
+    xcat = ggems.geometry.GGEMSVoxelizedVolume(
+        "XCAT Phantom", "validation/tmp/xcat.mhd", "validation/tmp/xcat_materials.txt"
+    )
+    xcat.set_position(0.0, 0.0, 0.0, "mm")
+    xcat.set_rotation(0.0, 0.0, 0.0, "deg")
 
     # --------------------------------------------------------------------------
-    # world.add_volume(xcat)
+    world.add_volume(xcat)
     world.add_volume(gantry)
 
     # --------------------------------------------------------------------------
