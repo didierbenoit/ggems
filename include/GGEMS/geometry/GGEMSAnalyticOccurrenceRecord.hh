@@ -21,8 +21,7 @@
 
 /*!
  * \file
- * \brief Defines flat references for physically placed analytic and voxelized
- * occurrences.
+ * \brief Defines flat references for physical occurrences in the scene.
  *
  * \author Julien BERT <julien.bert@univ-brest.fr>
  * \author Didier BENOIT <didier.benoit@inserm.fr>
@@ -43,8 +42,8 @@ enum class GGEMSOccurrenceFamily : std::uint32_t {
 };
 
 /*!
- * \brief Stores hierarchy links, family references, and analytical World
- * bounds.
+ * \brief Stores hierarchy links, family references, and World-space
+ * bounds for analytical and mesh placements.
  *
  * Multi-occurrence, voxelized, and mesh scene auxiliary buffers begin with
  * occurrence_count descriptors. Physical VolumeID is the descriptor index
@@ -75,10 +74,10 @@ struct GGEMSAnalyticOccurrenceRecord {
   /*! \brief Physical geometry family selected by record_index. */
   GGEMSOccurrenceFamily family{GGEMSOccurrenceFamily::Analytic};
 
-  /*! \brief Inclusive analytical lower corner in global FP32 pm. */
+  /*! \brief Inclusive non-grid lower corner in global FP32 pm. */
   std::array<float, 3U> minimum_pm{};
 
-  /*! \brief Inclusive analytical upper corner in global FP32 pm. */
+  /*! \brief Inclusive non-grid upper corner in global FP32 pm. */
   std::array<float, 3U> maximum_pm{};
 
   /*!
@@ -88,7 +87,7 @@ struct GGEMSAnalyticOccurrenceRecord {
   std::uint32_t sibling_bvh_offset{0};
 };
 
-/*! \brief Bounds a partition of one immediate analytical sibling collection. */
+/*! \brief Bounds a partition of analytical and mesh siblings. */
 struct GGEMSAnalyticBVHNode {
   /*! \brief Inclusive lower corner in global FP32 pm. */
   std::array<float, 3U> minimum_pm;

@@ -1075,6 +1075,18 @@ private:
     std::unordered_map<void const *, std::pair<std::size_t, std::size_t>>
       mesh_assets;
 
+    /*! \brief Reuses posed mesh data from bound preparation during packing. */
+    struct MeshPlacement {
+      /*! \brief Local vertices in pm, empty without component motion. */
+      std::vector<std::array<float, 3>> translated;
+
+      /*! \brief Physical surface half-band before acceleration padding. */
+      float tolerance_pm{};
+    };
+
+    /*! \brief Prepared mesh placements in family order. */
+    std::vector<MeshPlacement> mesh_placements;
+
     /*! \brief Total auxiliary allocation size in bytes. */
     std::size_t byte_count{0};
   };
@@ -1111,10 +1123,12 @@ private:
 
   /*!
    * \brief Plans auxiliary offsets and sibling trees before packing payloads.
-   * \return Checked layout with poses, shared assets and analytical BVH roots.
+   * \param[in] prepare_bounds Prepare posed support for descriptor output.
+   * \return Checked layout with poses, shared assets and sibling BVH roots.
    * \throws GGEMSRecoverable If a byte offset exceeds the 32-bit device domain.
    */
-  [[nodiscard]] auto BuildAuxiliaryLayout() const -> AuxiliaryLayout;
+  [[nodiscard]] auto BuildAuxiliaryLayout(bool prepare_bounds) const
+    -> AuxiliaryLayout;
 
   /*!
    * \brief Appends shared analytical profile placements after occurrence poses.

@@ -52,10 +52,12 @@
 #include <gtest/gtest.h>
 
 #include "GGEMSOpenCLDeviceInventory.hh"
+#include "GGEMSSiblingBVHAssertions.hh"
 #include "GGEMSVoxelizedTestFixture.hh"
 
 #include "GGEMS/GGEMSException.hh"
 #include "GGEMS/GGEMSRun.hh"
+#include "GGEMS/geometry/GGEMSAnalyticOccurrenceRecord.hh"
 #include "GGEMS/geometry/GGEMSBox.hh"
 #include "GGEMS/geometry/GGEMSTubs.hh"
 #include "GGEMS/geometry/GGEMSTrd.hh"
@@ -66,6 +68,7 @@
 #include "GGEMS/geometry/GGEMSMesh.hh"
 #include "GGEMS/geometry/GGEMSPolyhedra.hh"
 #include "GGEMS/geometry/GGEMSSphere.hh"
+#include "GGEMS/geometry/GGEMSVolumeAuthoring.hh"
 #include "GGEMS/geometry/GGEMSWorld.hh"
 #include "GGEMS/materials/GGEMSEMMaterialPackage.hh"
 #include "GGEMS/materials/GGEMSMaterial.hh"
@@ -642,10 +645,25 @@ TEST_F(GGEMSNavigationDeviceTest, MeshPreservesDisconnectedIntervalsAndVoids) {
   auto const check = [&](Fixture const &fixture) -> void {
     CheckFixture(context, trace, random, fixture);
   };
+  std::vector<Crossing> const crossings{{52, 1}, {56, 0}, {64, 1},
+                                        {72, 0}, {86, 2}, {94, 0}};
   check({.name =
            "composite mesh, gap, shared triangle diagonal and analytic sibling",
          .world = world,
-         .crossings = {{52, 1}, {56, 0}, {64, 1}, {72, 0}, {86, 2}, {94, 0}}});
+         .crossings = crossings});
+  world.AddVolume(Box({-30, 25, 0})).AddVolume(Box({45, 25, 0}));
+  test::ExpectSiblingIDs(world, 1U, {});
+  check(
+    {.name = "four mixed siblings", .world = world, .crossings = crossings});
+  world.AddVolume(Box({70, 25, 0}));
+  test::ExpectSiblingIDs(world, 1U, {1, 2, 3, 4, 5});
+  check(
+    {.name = "five mixed siblings", .world = world, .crossings = crossings});
+  check({.name = "nearer box wins after the farther mesh",
+         .world = world,
+         .start = {60, 0, 0},
+         .direction = {-1, 0, 0},
+         .crossings = {{26, 2}, {34, 0}, {48, 1}, {56, 0}, {64, 1}, {68, 0}}});
   check({.name = "inside first leaf then later same-owner reentry",
          .world = world,
          .start = {-6, 0, 0},
@@ -657,7 +675,7 @@ TEST_F(GGEMSNavigationDeviceTest, MeshPreservesDisconnectedIntervalsAndVoids) {
          .direction = {2, 0, 0},
          .crossings = {{2, 0}, {6, 1}, {10, 0}, {17, 2}, {21, 0}},
          .initial_owner = 1U});
-  check({.name = "miss both mesh intervals and sibling",
+  check({.name = "parallel ray misses the mesh and all boxes",
          .world = world,
          .start = {-60, 8, 0},
          .crossings = {}});
@@ -665,20 +683,41 @@ TEST_F(GGEMSNavigationDeviceTest, MeshPreservesDisconnectedIntervalsAndVoids) {
          .world = world,
          .start = {-60, 2, 0},
          .crossings = {{86, 2}, {94, 0}}});
+  posed.LinearRepeater(Box({30, 0, 0}), 4U, 20_mm,
+                       geometry::GGEMSRepeatAxis::Y);
+  test::ExpectSiblingIDs(posed, 1U, {1, 2, 3, 4, 5});
   check({.name = "rigid rotation and translation",
          .world = posed,
          .start = {1, -60, 0},
          .direction = {0, 1, 0},
          .crossings = {{57, 1}, {61, 0}, {69, 1}, {77, 0}}});
+  auto copies = World();
+  for (auto x : {-40.0, -20.0, 1.0, 20.0, 40.0}) {
+    mesh.SetPosition(Position({x, 5, 0}));
+    copies.AddVolume(mesh);
+  }
+  check({.name = "middle placement in a mesh-only tree",
+         .world = copies,
+         .start = {1, -60, 0},
+         .direction = {0, 1, 0},
+         .crossings = {{57, 3}, {61, 0}, {69, 3}, {77, 0}}});
   auto hierarchy = world;
-  auto daughter = Box({0, 0, 0}, "Aluminum");
+  auto daughter = Box({-3, 0, 0}, "Aluminum");
   daughter.SetSize(2_mm, 2_mm, 2_mm);
-  hierarchy.AddVolume(daughter, 2U);
-  // The ray crosses the mesh and the sibling mother, above its daughter.
+  hierarchy.LinearRepeater(daughter, 5U, 2_mm, geometry::GGEMSRepeatAxis::Z,
+                           2U);
+  test::ExpectSiblingIDs(hierarchy, 1U, {1, 2, 3, 4, 5});
+  test::ExpectSiblingIDs(hierarchy, 6U, {6, 7, 8, 9, 10});
+  // The middle daughter shares the mother's entry face at x = 26 mm.
+  check({.name = "mesh beside indexed daughters in face contact",
+         .world = hierarchy,
+         .crossings = {
+           {52, 1}, {56, 0}, {64, 1}, {72, 0}, {86, 8}, {88, 2}, {94, 0}}});
+  // The off-axis ray misses all five daughters.
   check({.name = "disconnected mesh beside a physical hierarchy",
          .world = hierarchy,
          .start = {-60, 1.5, 0},
-         .crossings = {{52, 1}, {56, 0}, {64, 1}, {72, 0}, {86, 2}, {94, 0}}});
+         .crossings = crossings});
   auto hollow = World();
   geometry::GGEMSMesh shell{folder / "hollow_box.obj"};
   shell.SetMaterial(materials::builtins::BuildBuiltInMaterial("Water"));
@@ -1120,8 +1159,11 @@ TEST_F(GGEMSNavigationDeviceTest, CapturesOnlySuccessfulPublishedGeometry) {
 TEST_F(GGEMSNavigationDeviceTest, ExplicitRefreshPublishesBetweenRuns) {
   constexpr std::int64_t first_y = 1LL << 35;
   constexpr std::int64_t spacing_y = 1LL << 34;
-  for (bool with_mesh : {false, true}) {
+  for (auto const &[with_mesh, indexed] :
+       {std::pair{false, false}, std::pair{true, false},
+        std::pair{true, true}}) {
     SCOPED_TRACE(with_mesh);
+    SCOPED_TRACE(indexed);
     auto world = std::make_shared<geometry::GGEMSWorld>(World());
     world->SetSize(32_mm, 160_mm, 100_mm);
     auto box = Box({1, 0, 0});
@@ -1133,6 +1175,11 @@ TEST_F(GGEMSNavigationDeviceTest, ExplicitRefreshPublishesBetweenRuns) {
       mesh->SetPosition(geometry::MakePositionPM(0, first_y, 0));
       world->AttachLiveVolume(*mesh);
       world->AddVolume(Box({0, -25, 0}));
+      if (indexed) {
+        for (double y : {-65.0, -45.0, -5.0}) {
+          world->AddVolume(Box({0, y, 0}));
+        }
+      }
     } else {
       world->AttachLiveVolume(box);
       auto fixed = box;
@@ -1163,6 +1210,26 @@ TEST_F(GGEMSNavigationDeviceTest, ExplicitRefreshPublishesBetweenRuns) {
     run.SetTimePicoSecond(0U, 6U, 1U);
     ASSERT_EQ(run.GetWorld(), world.get());
     ASSERT_NO_THROW(run.Initialize());
+    auto const mesh_scene_bytes = [&]() -> std::size_t {
+      return world->BuildAnalyticAuxiliaryBuffer(std::array{1U}).size();
+    };
+    auto const initialized_bytes = indexed ? mesh_scene_bytes() : 0U;
+    auto const check_tree = [&](bool moved) -> void {
+      if (!indexed) {
+        return;
+      }
+      test::ExpectSiblingIDs(*world, 1U, {1U, 2U, 3U, 4U, 5U});
+      EXPECT_EQ(mesh_scene_bytes(), initialized_bytes);
+      auto const links = world->BuildOccurrenceRecords();
+      ASSERT_EQ(links.size(), 5U);
+      EXPECT_EQ(links.front().family, geometry::GGEMSOccurrenceFamily::Mesh);
+      // The moved slab spans [14, 26] mm along Z, entirely above the old tree.
+      if (moved) {
+        EXPECT_GE(links.front().maximum_pm[2], 26 * k_mm);
+      } else {
+        EXPECT_LT(links.front().maximum_pm[2], 14 * k_mm);
+      }
+    };
     auto const observe = [&](std::uint32_t run_id, bool moved) {
       ASSERT_NO_THROW(run.Run());
       EXPECT_EQ(run.GetCurrentTimePicoSecond(), run_id + 1U);
@@ -1191,16 +1258,19 @@ TEST_F(GGEMSNavigationDeviceTest, ExplicitRefreshPublishesBetweenRuns) {
       }
     };
     // The moved mesh leaf enters a ray outside the imported BVH bounds.
+    check_tree(false);
     observe(0U, false);
     place(20'000'000'000LL);
     observe(1U, false);
     ASSERT_NO_THROW(run.UpdateGeometry());
+    check_tree(true);
     observe(2U, true);
     place(100'000'000'000LL);
     EXPECT_THROW(run.UpdateGeometry(), GGEMSRecoverable);
     observe(3U, true);
     place(0);
     ASSERT_NO_THROW(run.UpdateGeometry());
+    check_tree(false);
     observe(4U, false);
     if (!with_mesh) {
       // The off-center ray lies inside the 6 mm Z half-size before rotation.
@@ -1211,6 +1281,6 @@ TEST_F(GGEMSNavigationDeviceTest, ExplicitRefreshPublishesBetweenRuns) {
       observe(5U, true);
     }
     EXPECT_THROW(world->SetSize(64_mm, 160_mm, 100_mm), GGEMSRecoverable);
-    EXPECT_EQ(world->GetVolumeCount(), 2U);
+    EXPECT_EQ(world->GetVolumeCount(), indexed ? 5U : 2U);
   }
 }

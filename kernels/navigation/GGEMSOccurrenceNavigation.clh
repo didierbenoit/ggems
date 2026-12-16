@@ -147,7 +147,7 @@ GGEMS_OccurrenceBegin(GGEMSOccurrenceScan *scan,
   scan->sibling = root == 0U ? first_child : 0U;
   scan->required =
     root != 0U && required != 0U &&
-        occurrences[required - 1U].family == GGEMS_OCCURRENCE_ANALYTIC
+        occurrences[required - 1U].family != GGEMS_OCCURRENCE_VOXELIZED
       ? required
       : 0U;
   scan->pending_count = root != 0U;
@@ -175,7 +175,10 @@ GGEMS_OccurrenceNext(GGEMSOccurrenceScan *scan,
                      uint required) {
   if (scan->required != 0U) {
     scan->required = 0U;
-    return required;
+
+    if (required != excluded) {
+      return required;
+    }
   }
 
   __global uchar const *bytes = (__global uchar const *)occurrences;

@@ -353,7 +353,7 @@ TEST_F(GGEMSActivityDrivenRunTest,
   std::vector<std::shared_ptr<ggems::core::sources::GGEMSSource>>
     reference_sources{
       MakeActivitySource(radionuclide, k_empty_then_non_empty_activity_bq),
-  };
+    };
   auto reference_random = MakeRandom();
   reference_random->SetSeed(k_empty_then_non_empty_seed);
   ggems::core::sources::GGEMSSourcePopulationPlanner reference_planner{
