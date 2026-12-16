@@ -48,7 +48,11 @@
 
 #include <gtest/gtest.h>
 
+#include "GGEMSSiblingBVHAssertions.hh"
+#include "GGEMSVoxelizedTestFixture.hh"
+
 #include "GGEMS/GGEMSException.hh"
+#include "GGEMS/geometry/GGEMSAnalyticOccurrenceRecord.hh"
 #include "GGEMS/geometry/GGEMSGeometryTypes.hh"
 #include "GGEMS/geometry/GGEMSMesh.hh"
 #include "GGEMS/geometry/GGEMSMeshBVH.hh"
@@ -526,6 +530,9 @@ TEST(GGEMSMeshLayout, CopiedWorldSharesOneAssetAcrossTwoMeshPlacements) {
   auto const bytes = snapshot.BuildAnalyticAuxiliaryBuffer(material_ids);
   std::array<GGEMSMeshOccurrenceRecord, 2> records{};
   for (std::size_t index = 0; index < records.size(); ++index) {
+    EXPECT_EQ(descriptors[index].family,
+              ggems::geometry::GGEMSOccurrenceFamily::Mesh);
+    EXPECT_EQ(descriptors[index].record_index, index);
     auto const offset = descriptors[index].auxiliary_offset;
     ASSERT_LE(offset + sizeof(GGEMSMeshOccurrenceRecord), bytes.size());
     std::memcpy(&records[index], bytes.data() + offset,
@@ -535,4 +542,36 @@ TEST(GGEMSMeshLayout, CopiedWorldSharesOneAssetAcrossTwoMeshPlacements) {
   EXPECT_EQ(records[0].pose.center_y_pm, 0.0F);
   EXPECT_EQ(records[1].pose.center_y_pm, static_cast<float>((10_mm).value));
   EXPECT_EQ(records[0].asset_offset, records[1].asset_offset);
+  EXPECT_LT(descriptors[0].maximum_pm[1], descriptors[1].minimum_pm[1]);
+  EXPECT_LT(descriptors[1].minimum_pm[1], 8.0e9F - records[1].tolerance_pm);
+  EXPECT_GT(descriptors[1].maximum_pm[1], 12.0e9F + records[1].tolerance_pm);
+}
+
+TEST(GGEMSMeshLayout, FiveMeshPlacementsUseOneTreeWithOrWithoutLeadingGrid) {
+  using ggems::core::materials::builtins::BuildBuiltInMaterial;
+  GGEMSMesh mesh{GGEMS_TEST_PROBE_ROOT "/../navigation/meshes/three_slabs.obj"};
+  mesh.SetMaterial(BuildBuiltInMaterial("Tungsten"));
+  ggems::geometry::GGEMSWorld world;
+  world.SetSize(100_mm, 100_mm, 100_mm)
+    .SetMaterial(BuildBuiltInMaterial("Air"));
+  auto gridded = world;
+  ggems::test::GGEMSVoxelizedTestFixture const grid;
+  gridded.AddVolume(grid.Import());
+  for (auto y : {-10, 10, 20, 30}) {
+    mesh.SetPosition({.y = y * 1'000'000'000LL});
+    world.AddVolume(mesh);
+    gridded.AddVolume(mesh);
+  }
+  ggems::test::ExpectSiblingIDs(gridded, 1U, {});
+  mesh.SetPosition({.y = -30'000'000'000LL}).SetRotation(0_deg, 0_deg, 90_deg);
+  world.AddVolume(mesh);
+  gridded.AddVolume(mesh);
+  ggems::test::ExpectSiblingIDs(world, 1U, {1, 2, 3, 4, 5});
+  ggems::test::ExpectSiblingIDs(gridded, 1U, {2, 3, 4, 5, 6});
+
+  // The rotated local X interval [-8, 12] mm lies below the World origin.
+  auto const links = world.BuildOccurrenceRecords();
+  EXPECT_LT(links.back().minimum_pm[1], -38.0e9F);
+  EXPECT_GT(links.back().maximum_pm[1], -18.0e9F);
+  EXPECT_LT(links.back().maximum_pm[1], links.front().minimum_pm[1]);
 }

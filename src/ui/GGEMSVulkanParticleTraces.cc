@@ -113,7 +113,7 @@ auto GGEMSVulkanParticleTraces::Initialize(
           .offset = offsetof(TraceVertex, color),
         },
       },
-  };
+    };
 
   vk::PipelineVertexInputStateCreateInfo vertex_input_state{
     .vertexBindingDescriptionCount = 1U,
