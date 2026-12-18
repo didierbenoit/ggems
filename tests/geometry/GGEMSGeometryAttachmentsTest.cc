@@ -407,15 +407,24 @@ TEST(GGEMSGeometryAttachments, PriorityIsLocalToEachRepeatedSubtree) {
   auto second = MakeShape<GGEMSBox>(1_mm, "Crystal");
   second->SetMaterial(BuildBuiltInMaterial("Aluminum"));
   attachments.AddVolume(block, first);
-  block->SetPriorityOver(*grid);
+
+  // Later priority edits must leave the detached children unordered.
+  auto unordered = MakeWorld();
+  auto const lower = files.Import();
+  unordered->AddVolume(lower);
   auto conflicting = *block;
-  conflicting.AddVolume(*second);
-  EXPECT_THROW(world->CircularRepeater(conflicting, 2U, GGEMSRepeatAxis::Z),
-               GGEMSRecoverable);
-  // The earlier detached capture must still contain two unordered crystals.
+  conflicting.SetPriorityOver(lower).AddVolume(*second);
   second->SetPriorityOver(*first);
-  EXPECT_THROW(world->CircularRepeater(conflicting, 2U, GGEMSRepeatAxis::Z),
-               GGEMSRecoverable);
+  ASSERT_NO_THROW(
+    unordered->CircularRepeater(conflicting, 2U, GGEMSRepeatAxis::Z));
+  ASSERT_EQ(unordered->GetVolumeCount(), 7U);
+  for (auto root : {2U, 5U}) {
+    EXPECT_TRUE(unordered->HasPriorityOver(root, 1U));
+    EXPECT_FALSE(unordered->HasPriorityOver(root + 2U, root + 1U));
+    EXPECT_FALSE(unordered->HasPriorityOver(root + 1U, root + 2U));
+  }
+
+  block->SetPriorityOver(*grid);
   attachments.AddVolume(block, second);
   EXPECT_THROW(
     attachments.LinearRepeater(world, block, 2U, 2_mm, GGEMSRepeatAxis::X),
@@ -646,6 +655,7 @@ TEST(GGEMSGeometryAttachments, DetachedBindingKeepsCapturedSourcesIndependent) {
 
   auto before_rejection = *world;
   auto rejected_child = MakeShape<GGEMSBox>(1_mm);
+  rejected_child->SetPosition(MakePositionPM(-21'000'000'000LL, 0, 0));
   EXPECT_THROW(attachments.AddVolume(mother, rejected_child), GGEMSRecoverable);
   ExpectSameCompilation(*world, before_rejection);
   rejected_child->SetPosition(MakePositionPM(-10'000'000'000LL, 0, 0));
@@ -655,7 +665,7 @@ TEST(GGEMSGeometryAttachments, DetachedBindingKeepsCapturedSourcesIndependent) {
 
   before_rejection = *world;
   auto rejected_root = MakeShape<GGEMSBox>(1_mm);
-  rejected_root->SetPosition(MakePositionPM(80'000'000'000LL, 0, 0));
+  rejected_root->SetPosition(MakePositionPM(100'000'000'000LL, 0, 0));
   EXPECT_THROW(attachments.AddVolume(world, rejected_root), GGEMSRecoverable);
   ExpectSameCompilation(*world, before_rejection);
   rejected_root->SetPosition(MakePositionPM(-60'000'000'000LL, 0, 0));
@@ -854,7 +864,7 @@ TEST(GGEMSGeometryAttachments,
   auto independent = *MakeShape<GGEMSBox>(10_mm);
   child.SetPosition(MakePositionPM(0, 0, 0));
   independent.LinearRepeater(child, 2U, 4_mm, GGEMSRepeatAxis::X);
-  independent.SetPosition(MakePositionPM(-60'000'000'000LL, 0, 0));
+  independent.SetPosition(MakePositionPM(-95'000'000'000LL, 0, 0));
   auto const before_rejection = world;
   EXPECT_THROW(world.AddVolume(independent), GGEMSRecoverable);
   ExpectSameCompilation(world, before_rejection);
@@ -866,7 +876,8 @@ TEST(GGEMSGeometryAttachments,
     EXPECT_EQ(world.GetAuthoredGroupId(index),
               before_rejection.GetAuthoredGroupId(index));
   }
-  independent.SetPosition(MakePositionPM(60'000'000'000LL, 0, 0));
+  // The corrected root coincides with the first independent placement.
+  independent.SetPosition(MakePositionPM(-60'000'000'000LL, 0, 0));
   world.AddVolume(independent);
   ASSERT_EQ(world.GetVolumeCount(), 11U);
   EXPECT_EQ(world.GetRepeaterRecipeId(8U), 0U);
@@ -1070,14 +1081,6 @@ TEST(GGEMSGeometryAttachments, InvalidRecipesAndBatchesRejectAtomically) {
   EXPECT_THROW(world.AddVolume(protruding), GGEMSRecoverable);
   ExpectSameCompilation(world, before);
 
-  auto mixed = *MakeShape<GGEMSBox>(10_mm);
-  mixed.AddVolume(child).LinearRepeater(child, 3U, 4_mm, GGEMSRepeatAxis::X);
-  EXPECT_THROW(world.AddVolume(mixed), GGEMSRecoverable);
-  ExpectSameCompilation(world, before);
-  EXPECT_THROW(world.LinearRepeater(existing, 3U, 4_mm, GGEMSRepeatAxis::X),
-               GGEMSRecoverable);
-  ExpectSameCompilation(world, before);
-
   child.SetPosition(MakePositionPM(0, 0, 0));
   mother.AddVolume(child);
   EXPECT_THROW(unconfigured.AddVolume(mother), GGEMSRecoverable);
@@ -1088,6 +1091,87 @@ TEST(GGEMSGeometryAttachments, InvalidRecipesAndBatchesRejectAtomically) {
   mother.SetPosition(MakePositionPM(0, 0, 0));
   EXPECT_NO_THROW(world.AddVolume(mother));
   EXPECT_EQ(world.GetVolumeCount(), 3U);
+}
+
+// A single placement can coincide with a copy, as can distinct expansions.
+TEST(GGEMSGeometryAttachments, LimitsCopyConflictsToOnePhysicalExpansion) {
+  auto world = MakeWorld();
+  auto child = MakeShape<GGEMSBox>(1_mm);
+  auto mixed = MakeShape<GGEMSBox>(10_mm);
+  child->SetPosition(MakePositionPM(4'000'000'000LL, 0, 0));
+  mixed->AddVolume(*child).LinearRepeater(*child, 3U, 4_mm, GGEMSRepeatAxis::X);
+  ASSERT_NO_THROW(world->AddVolume(*mixed));
+  ASSERT_EQ(world->GetVolumeCount(), 5U);
+  EXPECT_EQ(world->GetRepeaterGroupId(1U), 0U);
+  EXPECT_NE(world->GetRepeaterGroupId(3U), 0U);
+
+  child->SetPosition(MakePositionPM(60'000'000'000LL, 0, 0));
+  world->AddVolume(*child);
+  for (auto copy = 0U; copy < 2U; ++copy) {
+    ASSERT_NO_THROW(
+      world->LinearRepeater(*child, 3U, 4_mm, GGEMSRepeatAxis::X));
+  }
+  ASSERT_EQ(world->GetVolumeCount(), 12U);
+  EXPECT_NE(world->GetRepeaterGroupId(7U), world->GetRepeaterGroupId(10U));
+  EXPECT_FALSE(world->HasPriorities());
+}
+
+TEST(GGEMSGeometryAttachments, CartesianCopiesAllowContactAndGaps) {
+  auto world = MakeWorld();
+  auto crystal = MakeShape<GGEMSBox>(1_mm);
+  EXPECT_THROW(
+    world->LinearRepeater(*crystal, {2U, 2U, 1U}, {2_mm, 1_mm, 0_mm}),
+    GGEMSRecoverable);
+  EXPECT_EQ(world->GetVolumeCount(), 0U);
+  ASSERT_NO_THROW(
+    world->LinearRepeater(*crystal, {2U, 2U, 1U}, {2_mm, 3_mm, 0_mm}));
+  ASSERT_EQ(world->GetVolumeCount(), 4U);
+  EXPECT_EQ(world->GetRepeaterRecipeId(0U), 1U);
+}
+
+// Two opposite copies meet at the origin along a 3:4:5 face normal.
+TEST(GGEMSGeometryAttachments, AdmitsRotatedCircularFaceContact) {
+  auto world = MakeWorld();
+  auto block = MakeShape<GGEMSBox>(1_mm);
+  block->SetSize(10_mm, 4_mm, 2_mm)
+    .SetPosition(MakePositionPM(3'000'000'000LL, 4'000'000'000LL, 0))
+    .SetRotation(0_deg, 0_deg, MakeRadians(std::atan2(4.0, 3.0)));
+  ASSERT_NO_THROW(world->CircularRepeater(*block, 2U, GGEMSRepeatAxis::Z));
+  EXPECT_EQ(world->GetVolumeCount(), 2U);
+}
+
+// The 30 and 60 degree copies have intersecting AABBs in both rings.
+// Only the wider tangential face causes physical interpenetration.
+TEST(GGEMSGeometryAttachments, RejectsNestedRingPenetrationBeforePublication) {
+  auto world = MakeWorld();
+  auto patient = MakeShape<GGEMSBox>(40_mm);
+  world->AddVolume(*patient);
+  auto module = MakeShape<GGEMSBox>(15_mm);
+  module->SetPriorityOver(*patient);
+  auto crystal = MakeShape<GGEMSBox>(1_mm);
+  crystal->SetPosition(MakePositionPM(10'000'000'000LL, 0, 0))
+    .SetSize(2_mm, 6_mm, 2_mm);
+  auto invalid = *module;
+  invalid.CircularRepeater(*crystal, 12U, GGEMSRepeatAxis::Z);
+  auto const before = *world;
+  EXPECT_THROW(world->LinearRepeater(invalid, 2U, 32_mm, GGEMSRepeatAxis::X),
+               GGEMSRecoverable);
+  ExpectSameCompilation(*world, before);
+  EXPECT_FALSE(world->HasPriorities());
+
+  crystal->SetSize(2_mm, 4_mm, 2_mm);
+  module->CircularRepeater(*crystal, 12U, GGEMSRepeatAxis::Z);
+  ASSERT_NO_THROW(
+    world->LinearRepeater(*module, 2U, 32_mm, GGEMSRepeatAxis::X));
+  ASSERT_EQ(world->GetVolumeCount(), 27U);
+  for (auto root : {2U, 15U}) {
+    EXPECT_EQ(world->GetRepeaterRecipeId(root - 1U), 1U);
+    EXPECT_EQ(world->GetRepeaterRecipeId(root), 2U);
+    EXPECT_EQ(world->GetAuthoredGroupId(root), 3U);
+    EXPECT_EQ(world->GetParentVolumeId(root), root);
+    EXPECT_TRUE(world->HasPriorityOver(root + 1U, 1U));
+  }
+  EXPECT_NE(world->GetRepeaterGroupId(2U), world->GetRepeaterGroupId(15U));
 }
 
 // Independent axis-rotation formulas check position and a nonidentity reference

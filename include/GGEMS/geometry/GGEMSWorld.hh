@@ -120,8 +120,8 @@ struct GGEMSVoxelizedSceneData {
  * no single Material. Their posed outer boxes must fit the closed World bounds.
  * Compact labels and poses compile into immutable device location assets.
  * Descendants must fit in their immediate parent's physical support and
- * replace its medium there. Detected sibling penetrations require explicit
- * or transitive priority. Contact needs no declaration. SetPriorityOver()
+ * replace its medium there. Run warns about overlapping sibling bounds
+ * without an ordering. A warning grants no precedence. SetPriorityOver()
  * must precede capture of the higher volume. The lower source must identify
  * one placement per applicable recipe copy at admission. Copies preserve
  * compiled relations independently of the original authoring handles.
@@ -433,7 +433,7 @@ public:
    * \throws GGEMSRecoverable If the parent is not World or admission fails.
    * \note Existing analytical admission remains active. The posed voxel outer
    * box must fit the closed World bounds. The host does not certify grid
-   * overlaps. Competing grid owners need explicit or transitive priority.
+   * overlaps. Run checks the entire posed box, including Air cells.
    */
   auto AttachVolume(GGEMSVoxelizedVolume const &volume,
                     std::uint32_t parent_volume_id = 0U) -> GGEMSWorld &;
@@ -786,9 +786,18 @@ public:
    * \brief Checks World configuration and physical hierarchy admission.
    *
    * Each daughter must fit within its mother's physical support, including
-   * hollow walls. Detected sibling penetrations require comparable priorities.
-   * Coincident surfaces and positive gaps are allowed. Exact simple checks
-   * and bounded samples reject detected violations. Sampling is incomplete.
+   * hollow walls. Copies within one physical repeater group may touch but
+   * must not interpenetrate. Priority cannot waive either rule. Exact checks
+   * and bounded samples detect some violations. Sampling is incomplete.
+   *
+   * Validation itself is silent. When publishing changed placements, Run
+   * warns about positive-volume intersections of unpadded sibling bounds
+   * unless direct, inherited or transitive priority orders those branches.
+   * Even a grid inside a hollow bore can trigger a warning. A warning permits
+   * preparation without resolving ownership. Navigation may miss a boundary
+   * or report an ambiguous owner. In Python, order an intentional overlap
+   * before attaching the higher volume.
+   *
    * Users remain responsible for verifying the complete scene. All nominal
    * features must pass existing FP32 admission using the uploaded global pose.
    * Gaps within adjacent surface bands may behave as contact; admission does
@@ -800,7 +809,7 @@ public:
    *
    * \throws GGEMSRecoverable If World size or Material is absent, detected
    * containment or automatic feature/band admission fails, or a checked
-   * unordered overlap or device count/offset limit is encountered.
+   * repeater penetration or device count/offset limit is encountered.
    */
   auto Validate() const -> void;
 
@@ -975,15 +984,6 @@ private:
   auto AppendOccurrence(Occurrence occurrence, bool validate_scene) -> void;
 
   /*!
-   * \brief Tests both directions for a detected sibling penetration.
-   * \param[in] first Zero-based index of one sibling.
-   * \param[in] second Zero-based index of the other sibling.
-   * \return True if the pair has an unambiguous priority.
-   */
-  [[nodiscard]] auto OrderedPair(std::size_t first, std::size_t second) const
-    -> bool;
-
-  /*!
    * \brief Owns immutable recipe tokens in World-local ID order, starting at
    * one.
    *
@@ -1087,42 +1087,14 @@ private:
     -> std::uint32_t;
 
   /*!
-   * \brief Composes canonical local poses and packs one global FP32 pose.
-   * \param[in] index Existing zero-based occurrence index.
-   * \return Global center and local-to-global axes, with Sphere's inherited
-   * frame and the same pose convention for voxelized grids.
-   * \pre index is smaller than GetVolumeCount().
-   * \note The complete chain uses FP64 working arithmetic; only the final pose
-   * is converted to FP32. Authored integer positions are never rewritten.
+   * \brief Checks exact authored containment of simple World roots.
+   * \param[in] index Physical index of an analytical occurrence.
+   * \throws GGEMSRecoverable If a Box or Sphere escapes the World.
    */
-  [[nodiscard]] auto BuildOccurrencePose(std::size_t index) const
-    -> GGEMSBoxPoseRecord;
+  auto ValidateWorldContainment(std::size_t index) const -> void;
 
   /*!
-   * \brief Applies feature-band and exact simple World containment checks.
-   * \param[in] index Zero-based index of the owned occurrence to validate.
-   * \param[in] pose Already composed global occurrence pose.
-   * \param[in] world_spacing Upward FP32 spacing at the World extent in pm.
-   * \return The admitted automatic surface half-band in pm.
-   * \pre World size is configured and index is smaller than GetVolumeCount().
-   * \throws GGEMSRecoverable If containment or automatic band admission fails.
-   */
-  [[nodiscard]] auto ValidateVolume(std::size_t index,
-                                    GGEMSBoxPoseRecord const &pose,
-                                    float world_spacing) const -> float;
-
-  /*!
-   * \brief Checks exact nominal penetration for simple World siblings.
-   * \param[in] first Zero-based index of the first physical occurrence.
-   * \param[in] second Zero-based index of the second physical occurrence.
-   * \pre Both indices are distinct and each occurrence passed ValidateVolume().
-   * \throws GGEMSRecoverable On unordered identity-axis Box or coaxial
-   * Sphere penetration.
-   */
-  auto ValidateSimplePair(std::size_t first, std::size_t second) const -> void;
-
-  /*!
-   * \brief Rejects detected containment and sibling overlap violations.
+   * \brief Checks containment and penetration within each repeater expansion.
    * \throws GGEMSRecoverable If exact checks or bounded samples find a defect.
    * \note This initialization diagnostic cannot certify arbitrary geometry.
    */

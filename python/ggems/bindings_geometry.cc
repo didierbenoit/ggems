@@ -354,11 +354,11 @@ World using the mother's current pose. Repeated source objects never
 become live handles for individual occurrences. Direct self-use and reuse of a
 source registered in a live World are rejected.
 
-World expansion requires configured size and material. Existing depth, capacity,
-FP32, containment, and overlap admission apply atomically to the expanded batch.
+World expansion requires configured size and material. Depth, capacity, FP32,
+and containment checks apply atomically to the expanded batch.
 Declare priorities before this call. Each copy inherits the source subtree's
-declarations. Copies have no implicit priority over one another.
-Bounded overlap checks do not prove arbitrary geometry overlap-free.
+declarations. Detected penetration between copies rejects the entire line,
+regardless of priority. Verify the pitch because overlap checks are bounded.
 
 Args:
     volume: Complete analytical reference volume and captured descendants.
@@ -407,10 +407,10 @@ not become live occurrence handles. Self-use and reuse of a source registered
 in a live World are rejected.
 
 World expansion requires configured size and material and admits the complete
-batch atomically under existing depth, capacity, FP32, containment, and overlap
-rules. Declare priorities before this call. Each copy inherits the source
-subtree's declarations. Copies have no implicit priority over one another.
-Bounded overlap sampling is not a complete geometric proof.
+batch atomically under existing depth, capacity, FP32, and containment rules.
+Declare priorities before this call. Each copy inherits the source subtree's
+declarations. Detected penetration between copies rejects the entire array,
+regardless of priority. Verify each pitch because overlap checks are bounded.
 
 Args:
     volume: Complete analytical reference volume and captured descendants.
@@ -448,11 +448,13 @@ World using the mother's current pose. Repeated sources are not handles
 for individual occurrences. Direct self-use and reuse of a source registered in
 a live World are rejected.
 
-World expansion requires configured size and material. Existing depth, capacity,
-FP32, containment, and overlap admission apply atomically to the expanded batch.
+World expansion requires configured size and material. Depth, capacity, FP32,
+and containment checks apply atomically to the expanded batch.
 Declare priorities before this call. Each copy inherits the source subtree's
-declarations. Copies have distinct VolumeIDs and no implicit priority over
-one another. Bounded overlap checks are not an exhaustive geometric proof.
+declarations. Copies have distinct VolumeIDs. Detected penetration between
+copies rejects the entire ring, regardless of priority. Rotated copies can
+have overlapping bounds despite a gap. Verify the spacing because overlap
+checks are bounded.
 
 Args:
     volume: Complete analytical reference volume and captured descendants.
@@ -1348,11 +1350,19 @@ pose. Descendant sources captured bottom-up and repeater sources have no live
 occurrence handle. Call run.update_geometry() between runs to publish live pose edits.
 
 Configure World size and material before attachment. Each attachment or batch
-is atomic. Children must fit their parent and World. Sibling interiors must be
-disjoint unless ordered by explicit or transitive priority. Gaps and surface
-contact need no priority. Sub-band gaps may behave as contact under FP32
-admission. Bounded checks cannot certify every overlap, especially for grids
-and meshes.
+is atomic. Every volume must fit inside its parent and the World. Priority
+cannot waive containment or allow penetration between copies of one repeater
+expansion. Surface contact is legal. Gaps within the FP32 surface bands may
+behave as contact.
+
+When initialize() or update_geometry() publishes new placements, GGEMS warns
+if independent siblings have overlapping axis-aligned bounding boxes and no
+direct, inherited, or transitive priority orders the pair. This includes
+meshes and grids, even when only air cells overlap. Bounds that merely touch
+produce no warning.
+You must verify the scene because physical intersection checks are bounded.
+Correct misplaced volumes and order intentional overlaps. Without priority,
+navigation may miss a boundary or report an ambiguous owner.
 
 Attach the lower target first. Configure the higher subtree while detached and
 call higher.set_priority_over(lower) before its first capture by add_volume()
@@ -1382,8 +1392,10 @@ descendants take priority over the grid, including its air cells.
     world.circular_repeater(block, count=8, axis="Z")
     run.set_world(world)
 
-For a hollow gantry with its repeated blocks already attached, the wall
-and its descendants take priority. The grid remains visible in the bore.
+Even a grid entirely inside a hollow gantry's bore can trigger a warning
+because their bounding boxes overlap. With the following declaration the
+gantry wall and its descendants take priority wherever they intersect the
+grid. The grid remains visible in the bore.
 
     world.add_volume(xcat)
     gantry.set_priority_over(xcat)
@@ -1506,10 +1518,11 @@ Later edits to a reusable source leave earlier copies unchanged. An attached
 live root rejects priority edits. Grids and meshes attach directly to World.
 
 Every copy inherits this relation. Daughters keep their own physical IDs,
-materials, and parents. Siblings or copies that outrank the same target
-still need their own ordering if they overlap. A child cannot promote its
-parent. Relations are transitive and must be acyclic. See GGEMSWorld for
-authoring examples. Only the physical overlap affects navigation.
+materials, and parents. Outranking a common target establishes no priority
+between siblings. Copies in one repeater expansion must have disjoint
+interiors. A child cannot promote its parent. Relations are transitive
+and must be acyclic. See GGEMSWorld for authoring examples. Only physical
+overlap affects navigation.
 
 Args:
     lower: Analytical volume, mesh, or grid in this World. A live target

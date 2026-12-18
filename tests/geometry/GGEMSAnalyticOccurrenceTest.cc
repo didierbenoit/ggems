@@ -93,19 +93,118 @@ auto Polygon() -> GGEMSPolyhedra {
 }
 } // namespace
 
-// Distinguishes forbidden interior overlap from exact contact and positive
-// gaps.
+TEST(GGEMSAnalyticOccurrences, WorldChecksSquareVerticesAndFaceContact) {
+  GGEMSPolyhedra prism;
+  std::array const z{PositionCoordinate{-1'000'000'000LL},
+                     PositionCoordinate{1'000'000'000LL}};
+  std::array const inner{0_mm, 0_mm};
+  std::array const outer{4_mm, 4_mm};
+  prism.SetSideCount(4U)
+    .SetZProfile(z, inner, outer)
+    .SetMaterial(BuildBuiltInMaterial("Water"));
+
+  // The leading vertex adds 4 sqrt(2) cos(start) mm for these two angles.
+  // At 45 degrees the entire leading face is exactly 4 mm from the center.
+  prism.SetStartAngle(11.25_deg);
+  prism.SetPosition(MakePositionPM(94'000'000'000LL, 0, 0));
+  EXPECT_NO_THROW(World().AddVolume(prism).Validate());
+  prism.SetPosition(MakePositionPM(95'000'000'000LL, 0, 0));
+  EXPECT_THROW(World().AddVolume(prism).Validate(), GGEMSRecoverable);
+
+  prism.SetStartAngle(45_deg);
+  prism.SetPosition(MakePositionPM(96'000'000'000LL, 0, 0));
+  EXPECT_NO_THROW(World().AddVolume(prism).Validate());
+  prism.SetPosition(MakePositionPM(97'000'000'000LL, 0, 0));
+  EXPECT_THROW(World().AddVolume(prism).Validate(), GGEMSRecoverable);
+}
+
+TEST(GGEMSAnalyticOccurrences, WorldChecksBothSignedConeCaps) {
+  GGEMSCons cone;
+  cone.SetLength(8_mm)
+    .SetRotation(0_deg, 30_deg, 10_deg)
+    .SetMaterial(BuildBuiltInMaterial("Water"));
+
+  // With u = sin(30 deg) cos(10 deg), each rim spans
+  // z*u +/- r*sqrt(1-u*u) along X. Only the wider rim can escape.
+  for (auto const sign : {-1, 1}) {
+    SCOPED_TRACE(sign);
+    auto const near = sign > 0 ? 8_mm : 2_mm;
+    auto const far = sign > 0 ? 2_mm : 8_mm;
+    cone.SetPosition(MakePositionPM(sign * 91'150'000'000LL, 0, 0))
+      .SetNegativeZRadii(0_mm, far)
+      .SetPositiveZRadii(0_mm, near);
+    EXPECT_THROW(World().AddVolume(cone).Validate(), GGEMSRecoverable);
+    cone.SetNegativeZRadii(0_mm, near).SetPositiveZRadii(0_mm, far);
+    EXPECT_NO_THROW(World().AddVolume(cone).Validate());
+  }
+}
+
 TEST(GGEMSAnalyticOccurrences,
-     RejectsOverlappingInteriorsAndAdmitsFaceContact) {
-  auto overlap = World();
-  overlap.AddVolume(Box(0)).AddVolume(Box(7'000'000'000LL));
-  EXPECT_THROW(overlap.Validate(), GGEMSRecoverable);
-  auto touching = World();
-  touching.AddVolume(Box(0)).AddVolume(Box(8'000'000'000LL));
-  EXPECT_NO_THROW(touching.Validate());
-  auto separated = World();
-  separated.AddVolume(Box(0)).AddVolume(Box(9'000'000'000LL));
-  EXPECT_NO_THROW(separated.Validate());
+     WorldChecksInteriorTriangleOnBothTransverseAxes) {
+  // At plane 11 the triangle has local X coordinates 8, -4 and -4 mm.
+  // All other planes reach only +4 mm. Rotate local X onto World Y or Z.
+  std::array<PositionCoordinate, 24U> z{};
+  std::array<Length, 24U> inner{};
+  std::array<Length, 24U> outer{};
+  for (std::size_t plane = 0U; plane < z.size(); ++plane) {
+    z[plane] =
+      PositionCoordinate{static_cast<std::int64_t>(plane) * 1'000'000'000LL};
+    outer[plane] = plane == 11U ? 4_mm : 2_mm;
+  }
+  GGEMSPolyhedra prism;
+  prism.SetSideCount(3U)
+    .SetStartAngle(0_deg)
+    .SetZProfile(z, inner, outer)
+    .SetMaterial(BuildBuiltInMaterial("Water"));
+
+  for (bool const along_y : {true, false}) {
+    SCOPED_TRACE(along_y);
+    prism.SetRotation(0_deg, along_y ? 0_deg : -90_deg,
+                      along_y ? 90_deg : 0_deg);
+    auto const place = [&](std::int64_t offset) -> void {
+      prism.SetPosition(
+        MakePositionPM(0, along_y ? offset : 0, along_y ? 0 : offset));
+    };
+    place(-95'000'000'000LL);
+    EXPECT_NO_THROW(World().AddVolume(prism).Validate());
+    place(-97'000'000'000LL);
+    EXPECT_THROW(World().AddVolume(prism).Validate(), GGEMSRecoverable);
+    place(95'000'000'000LL);
+    EXPECT_THROW(World().AddVolume(prism).Validate(), GGEMSRecoverable);
+  }
+}
+
+// Independent placements remain distinct even at contact or penetration.
+TEST(GGEMSAnalyticOccurrences, AdmitsIndependentOverlapContactAndGap) {
+  for (auto const x : {7'000'000'000LL, 8'000'000'000LL, 9'000'000'000LL}) {
+    SCOPED_TRACE(x);
+    auto world = World();
+    auto cube = Box(0);
+    cube.SetSize(8_mm, 8_mm, 8_mm);
+    world.AddVolume(cube);
+    cube.SetPosition(MakePositionPM(x, 0, 0));
+    world.AddVolume(cube);
+    ASSERT_NO_THROW(world.Validate());
+    EXPECT_EQ(world.GetVolumeCount(), 2U);
+    EXPECT_FALSE(world.HasPriorities());
+  }
+}
+
+TEST(GGEMSAnalyticOccurrences, OnlyRepeatedSpherePenetrationBlocksAdmission) {
+  GGEMSSphere sphere;
+  sphere.SetRadius(4_mm).SetMaterial(BuildBuiltInMaterial("Water"));
+  auto independent = World();
+  independent.AddVolume(sphere);
+  sphere.SetPosition(MakePositionPM(7'000'000'000LL, 0, 0));
+  independent.AddVolume(sphere);
+  EXPECT_NO_THROW(independent.Validate());
+
+  auto repeated = World();
+  EXPECT_THROW(repeated.LinearRepeater(sphere, 2U, 7_mm, GGEMSRepeatAxis::X),
+               GGEMSRecoverable);
+  EXPECT_EQ(repeated.GetVolumeCount(), 0U);
+  EXPECT_NO_THROW(
+    repeated.LinearRepeater(sphere, 2U, 8_mm, GGEMSRepeatAxis::X));
 }
 
 TEST(GGEMSAnalyticOccurrences, PriorityOrdersOnlyComparableOverlaps) {
@@ -126,11 +225,18 @@ TEST(GGEMSAnalyticOccurrences, PriorityOrdersOnlyComparableOverlaps) {
 
   auto peer = Box(6'000'000'000LL);
   peer.SetPriorityOver(patient);
-  EXPECT_THROW(world.AttachVolume(peer), GGEMSRecoverable);
-  EXPECT_EQ(world.GetVolumeCount(), 3U);
-  peer.SetPriorityOver(implant);
   ASSERT_NO_THROW(world.AttachVolume(peer));
-  EXPECT_TRUE(world.HasPriorityOver(4U, 2U));
+  ASSERT_EQ(world.GetVolumeCount(), 4U);
+  EXPECT_TRUE(world.HasPriorityOver(4U, 1U));
+  EXPECT_FALSE(world.HasPriorityOver(4U, 3U));
+  EXPECT_FALSE(world.HasPriorityOver(3U, 4U));
+
+  auto ordered = World();
+  ordered.AddVolume(patient).AddVolume(tumor).AddVolume(implant);
+  peer.SetPriorityOver(implant);
+  ASSERT_NO_THROW(ordered.AttachVolume(peer));
+  EXPECT_TRUE(ordered.HasPriorityOver(4U, 2U));
+  EXPECT_FALSE(world.HasPriorityOver(4U, 2U));
 }
 
 TEST(GGEMSAnalyticOccurrences, PrioritySurvivesMotionAndWorldCopies) {

@@ -47,6 +47,7 @@
 #include "GGEMS/GGEMSRun.hh"
 #include "GGEMS/geometry/GGEMSAnalyticVolumeRecord.hh"
 #include "GGEMS/geometry/GGEMSWorld.hh"
+#include "GGEMS/geometry/detail/GGEMSOverlap.hh"
 #include "GGEMS/geometry/GGEMSVoxelizedVolume.hh"
 #include "GGEMS/materials/GGEMSMaterial.hh"
 #include "GGEMS/materials/GGEMSEMMaterialPackage.hh"
@@ -230,14 +231,17 @@ auto BuildSceneRecords(geometry::GGEMSWorld const *world)
   records.voxelized = world->BuildVoxelizedDeviceData(
     material_ids.subspan(mesh_begin + mesh_materials.size()));
 
-  if (analytic_count != 0U) {
-    GGEMS_WARN("Geometry",
-               "Ordinary analytical overlap/containment verification is "
-               "not exhaustive. Users must verify their scene; absence "
-               "of detected errors is not a geometry certification.");
-  }
-
   return records;
+}
+
+/*!
+ * \brief Emits the grouped diagnostics only after the scene is committed.
+ * \param[in] warnings Messages prepared once for this publication.
+ */
+auto ReportOverlaps(std::span<std::string const> warnings) -> void {
+  for (auto const &warning : warnings) {
+    GGEMS_WARN("Geometry", "{}", warning);
+  }
 }
 
 } // namespace
@@ -533,6 +537,9 @@ auto GGEMSRun::Initialize() -> void {
                world_->BuildPublishedGeometry())
            : nullptr;
 
+  auto const warnings = world_ ? geometry::detail::BuildOverlapWarnings(*world_)
+                               : std::vector<std::string>{};
+
   std::vector<std::unique_ptr<transport::GGEMSTransportWorkload>>
     new_transport_workloads;
   new_transport_workloads.reserve(opencl.GetContext().size());
@@ -578,6 +585,8 @@ auto GGEMSRun::Initialize() -> void {
 
   geometry_ready_ = true;
   initialized_ = true;
+
+  ReportOverlaps(warnings);
 }
 
 // -----------------------------------------------------------------------------
@@ -610,6 +619,10 @@ auto GGEMSRun::UpdateGeometry() -> void {
       : std::make_shared<geometry::GGEMSWorld::PublishedGeometry const>(
           std::move(placements));
 
+  auto const warnings = prepared == prepared_geometry_
+                          ? std::vector<std::string>{}
+                          : geometry::detail::BuildOverlapWarnings(*world_);
+
   geometry_ready_ = false;
 
   for (auto &workload : transport_workloads_) {
@@ -618,6 +631,8 @@ auto GGEMSRun::UpdateGeometry() -> void {
 
   prepared_geometry_ = prepared;
   geometry_ready_ = true;
+
+  ReportOverlaps(warnings);
 }
 
 // -----------------------------------------------------------------------------

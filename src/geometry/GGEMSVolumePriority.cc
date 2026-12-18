@@ -29,6 +29,7 @@
 
 #include "GGEMS/geometry/GGEMSRigidPose.hh"
 #include "GGEMS/geometry/GGEMSWorld.hh"
+#include "GGEMS/geometry/detail/GGEMSOverlap.hh"
 
 #include <algorithm>
 #include <cstddef>
@@ -487,12 +488,13 @@ auto GGEMSWorld::HasPriorityOver(std::uint32_t higher,
 
 // -----------------------------------------------------------------------------
 
-auto GGEMSWorld::OrderedPair(std::size_t first, std::size_t second) const
-  -> bool {
+auto detail::OrderedPair(GGEMSWorld const &world, std::size_t first,
+                         std::size_t second) -> bool {
   auto const left = static_cast<std::uint32_t>(first + 1U);
   auto const right = static_cast<std::uint32_t>(second + 1U);
 
-  return HasPriorityOver(left, right) || HasPriorityOver(right, left);
+  return world.HasPriorityOver(left, right) ||
+         world.HasPriorityOver(right, left);
 }
 
 } // namespace ggems::geometry

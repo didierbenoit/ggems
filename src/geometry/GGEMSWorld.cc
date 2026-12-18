@@ -46,6 +46,8 @@
 #include <vector>
 #include <type_traits>
 #include <unordered_set>
+#include <unordered_map>
+#include <map>
 #include <string>
 
 #include "GGEMS/geometry/GGEMSSphere.hh"
@@ -73,6 +75,7 @@
 #include "GGEMS/geometry/GGEMSBox.hh"
 #include "GGEMS/geometry/GGEMSBoxRecord.hh"
 #include "GGEMS/geometry/GGEMSWorld.hh"
+#include "GGEMS/geometry/detail/GGEMSOverlap.hh"
 #include "GGEMS/geometry/GGEMSGeometryTypes.hh"
 #include "GGEMS/geometry/detail/GGEMSPlanarGeometry.hh"
 #include "GGEMS/geometry/GGEMSWorldRecord.hh"
@@ -987,11 +990,8 @@ struct AdmissionSolid {
   /*! \brief Existing composed local-to-World pose. */
   ggems::geometry::GGEMSBoxPoseRecord pose;
 
-  /*! \brief Conservative global-axis radii around the posed origin. */
-  AdmissionPoint radius;
-
   /*! \brief Existing automatic surface half-band in pm. */
-  double tolerance;
+  double tolerance{};
 
   /*! \brief Polygon side normals, empty for other families. */
   std::vector<ggems::geometry::GGEMSPolyhedraSideRecord> sides;
@@ -1261,6 +1261,53 @@ auto SampleAdmissionSolid(AdmissionSolid &solid) -> void {
 namespace ggems::geometry {
 
 namespace {
+/*!
+ * \brief Composes canonical local poses and packs one global FP32 pose.
+ * \param[in] world Source of composed poses and authored translations.
+ * \param[in] index Existing zero-based occurrence index.
+ * \return Global center and local-to-global axes, with Sphere's inherited
+ * frame and the same pose convention for voxelized grids.
+ * \pre index is smaller than world.GetVolumeCount().
+ * \note The complete chain uses FP64 working arithmetic; only the final pose
+ * is converted to FP32. Authored integer positions are never rewritten.
+ */
+auto PackOccurrencePose(GGEMSWorld const &world, std::size_t index)
+  -> GGEMSBoxPoseRecord {
+  auto const [center, rotation] = world.BuildVolumePose(index);
+
+  Position3PM authored_center{};
+
+  if (auto const *mesh = world.GetMeshVolume(index)) {
+    authored_center = mesh->GetPositionPM();
+  } else if (auto const *voxelized = world.GetVoxelizedVolume(index)) {
+    authored_center = voxelized->GetPositionPM();
+  } else {
+    authored_center = std::visit(
+      [](auto const &shape) -> Position3PM { return shape.GetPositionPM(); },
+      world.GetVolume(index));
+  }
+
+  auto const direct_child = world.GetParentVolumeId(index) == 0U;
+
+  return {
+    .center_x_pm = direct_child ? static_cast<float>(authored_center.x)
+                                : static_cast<float>(center[0]),
+    .center_y_pm = direct_child ? static_cast<float>(authored_center.y)
+                                : static_cast<float>(center[1]),
+    .center_z_pm = direct_child ? static_cast<float>(authored_center.z)
+                                : static_cast<float>(center[2]),
+    .axis_x_x = static_cast<float>(rotation.axis_x.x),
+    .axis_x_y = static_cast<float>(rotation.axis_x.y),
+    .axis_x_z = static_cast<float>(rotation.axis_x.z),
+    .axis_y_x = static_cast<float>(rotation.axis_y.x),
+    .axis_y_y = static_cast<float>(rotation.axis_y.y),
+    .axis_y_z = static_cast<float>(rotation.axis_y.z),
+    .axis_z_x = static_cast<float>(rotation.axis_z.x),
+    .axis_z_y = static_cast<float>(rotation.axis_z.y),
+    .axis_z_z = static_cast<float>(rotation.axis_z.z),
+  };
+}
+
 /*!
  * \brief Expands posed support for the closed band and FP32 transforms.
  * \param[out] occurrence Descriptor receiving signed World corners in pm.
@@ -1546,7 +1593,7 @@ auto GGEMSWorld::GetVolumeNavigationTolerancePM(std::size_t index) const
     return BuildVoxelizedVolumeRecord(index, 0U, 0U).tolerance_pm;
   }
 
-  auto const pose = BuildOccurrencePose(index);
+  auto const pose = PackOccurrencePose(*this, index);
 
   if (auto const *mesh = GetMeshVolume(index)) {
     return RequiredTolerancePM(
@@ -2103,17 +2150,15 @@ auto GGEMSWorld::Validate() const -> void {
 
 // -----------------------------------------------------------------------------
 
-auto GGEMSWorld::ValidateVolume(std::size_t index,
-                                GGEMSBoxPoseRecord const &pose,
-                                float world_spacing) const -> float {
+auto GGEMSWorld::ValidateWorldContainment(std::size_t index) const -> void {
   auto const &volume = GetVolume(index);
 
   if (volumes_[index].parent_volume_id == 0U) {
     if (auto const *box = std::get_if<GGEMSBox>(&volume);
         box != nullptr && box->GetRotation().IsIdentity() &&
         !IsAxisAlignedBoxInside(half_extent_pm_, *box)) {
-      throw core::GGEMSRecoverable("Every Box must fit inside the World; "
-                                   "crossing faces are not supported.");
+      throw core::GGEMSRecoverable(
+        std::format("Box ID {} must fit inside the World.", index + 1U));
     }
 
     if (auto const *sphere = std::get_if<GGEMSSphere>(&volume)) {
@@ -2122,7 +2167,8 @@ auto GGEMSWorld::ValidateVolume(std::size_t index,
 
       if (radius > half_extent_pm_.x || radius > half_extent_pm_.y ||
           radius > half_extent_pm_.z) {
-        throw core::GGEMSRecoverable("Sphere must fit inside the World.");
+        throw core::GGEMSRecoverable(
+          std::format("Sphere ID {} must fit inside the World.", index + 1U));
       }
 
       auto const margin_x =
@@ -2134,81 +2180,351 @@ auto GGEMSWorld::ValidateVolume(std::size_t index,
 
       if (center.x < -margin_x || center.x > margin_x || center.y < -margin_y ||
           center.y > margin_y || center.z < -margin_z || center.z > margin_z) {
-        throw core::GGEMSRecoverable("Sphere must fit inside the World.");
+        throw core::GGEMSRecoverable(
+          std::format("Sphere ID {} must fit inside the World.", index + 1U));
       }
     }
   }
-
-  return std::visit(
-    [&](auto const &shape) -> float {
-      auto const scale = BuildSurfaceScale(shape, pose);
-      auto const tolerance = RequiredTolerancePM(scale, world_spacing);
-      RequireFeatureBands(scale, tolerance);
-      return tolerance;
-    },
-    volume);
 }
 
 // -----------------------------------------------------------------------------
 
-auto GGEMSWorld::ValidateSimplePair(std::size_t first, std::size_t second) const
-  -> void {
-  if (volumes_[first].parent_volume_id != 0U ||
-      volumes_[second].parent_volume_id != 0U) {
-    return;
-  }
-  // Exact integer checks reject identity-axis Boxes and coaxial Spheres only.
-  // Remaining pairs also receive bounded physical-support diagnostics.
-  auto const *left_box = std::get_if<GGEMSBox>(&GetVolume(first));
-  auto const *right_box = std::get_if<GGEMSBox>(&GetVolume(second));
-  bool overlap = false;
+namespace {
 
-  if (left_box != nullptr && right_box != nullptr &&
-      left_box->GetRotation().IsIdentity() &&
-      right_box->GetRotation().IsIdentity()) {
-    auto const left = left_box->GetPositionPM();
-    auto const right = right_box->GetPositionPM();
-    auto const left_half = left_box->GetHalfExtentPM();
-    auto const right_half = right_box->GetHalfExtentPM();
+/*!
+ * \brief Selects occurrences that have analytical admission predicates.
+ * \param[in] world Source of the placement.
+ * \param[in] index Physical index in the scene.
+ * \return True for an analytical solid.
+ */
+auto IsAnalytical(GGEMSWorld const &world, std::size_t index) noexcept -> bool {
+  return world.GetMeshVolume(index) == nullptr &&
+         world.GetVoxelizedVolume(index) == nullptr;
+}
 
-    overlap = static_cast<DistancePM>(std::abs(left.x - right.x)) <
-                left_half.x + right_half.x &&
-              static_cast<DistancePM>(std::abs(left.y - right.y)) <
-                left_half.y + right_half.y &&
-              static_cast<DistancePM>(std::abs(left.z - right.z)) <
-                left_half.z + right_half.z;
-  }
+/*!
+ * \brief Tests unpadded global support, retaining exact nominal root checks.
+ * \param[in] world Source of the sibling placements.
+ * \param[in] first Zero-based index of the first sibling.
+ * \param[in] second Zero-based index of the second sibling.
+ * \param[in] bounds Posed signed support in physical order.
+ * \return True only for positive intersection on all three axes.
+ */
+auto IntersectingBounds(GGEMSWorld const &world, std::size_t first,
+                        std::size_t second,
+                        std::span<SurfaceScale const> bounds) -> bool {
+  if (world.GetParentVolumeId(first) == 0U && IsAnalytical(world, first) &&
+      IsAnalytical(world, second)) {
+    auto const &left = world.GetVolume(first);
+    auto const &right = world.GetVolume(second);
+    auto const *box = std::get_if<GGEMSBox>(&left);
+    auto const *other = std::get_if<GGEMSBox>(&right);
 
-  auto const *left_sphere = std::get_if<GGEMSSphere>(&GetVolume(first));
-  auto const *right_sphere = std::get_if<GGEMSSphere>(&GetVolume(second));
+    if (box != nullptr && other != nullptr && box->GetRotation().IsIdentity() &&
+        other->GetRotation().IsIdentity()) {
+      auto const a = box->GetPositionPM();
+      auto const b = other->GetPositionPM();
+      auto const h = box->GetHalfExtentPM();
+      auto const k = other->GetHalfExtentPM();
 
-  if (left_sphere != nullptr && right_sphere != nullptr) {
-    auto const left = left_sphere->GetPositionPM();
-    auto const right = right_sphere->GetPositionPM();
-    auto const radius =
-      left_sphere->GetRadiusPM() + right_sphere->GetRadiusPM();
+      return std::cmp_less(std::abs(a.x - b.x), h.x + k.x) &&
+             std::cmp_less(std::abs(a.y - b.y), h.y + k.y) &&
+             std::cmp_less(std::abs(a.z - b.z), h.z + k.z);
+    }
 
-    if (left.y == right.y && left.z == right.z) {
-      overlap = std::cmp_less(std::abs(left.x - right.x), radius);
-    } else if (left.x == right.x && left.z == right.z) {
-      overlap = std::cmp_less(std::abs(left.y - right.y), radius);
-    } else if (left.x == right.x && left.y == right.y) {
-      overlap = std::cmp_less(std::abs(left.z - right.z), radius);
+    auto const *sphere = std::get_if<GGEMSSphere>(&left);
+    auto const *ball = std::get_if<GGEMSSphere>(&right);
+
+    if (sphere != nullptr && ball != nullptr) {
+      auto const a = sphere->GetPositionPM();
+      auto const b = ball->GetPositionPM();
+      auto const radius = sphere->GetRadiusPM() + ball->GetRadiusPM();
+
+      return std::cmp_less(std::abs(a.x - b.x), radius) &&
+             std::cmp_less(std::abs(a.y - b.y), radius) &&
+             std::cmp_less(std::abs(a.z - b.z), radius);
     }
   }
 
-  if (overlap && !OrderedPair(first, second)) {
-    throw core::GGEMSRecoverable(std::format(
-      "Analytical occurrences {} and {} have overlapping interiors.",
-      first + 1U, second + 1U));
+  auto const &a = bounds[first];
+  auto const &b = bounds[second];
+  for (std::size_t axis = 0U; axis < a.minimum_pm.size(); ++axis) {
+    if (a.maximum_pm[axis] <= b.minimum_pm[axis] ||
+        b.maximum_pm[axis] <= a.minimum_pm[axis]) {
+      return false;
+    }
+  }
+
+  return true;
+}
+
+/*!
+ * \brief Tests two oriented boxes on face normals and edge cross products.
+ * \param[in] left First posed Box.
+ * \param[in] right Second posed Box.
+ * \return True if the overlap depth exceeds the joint band on every axis.
+ */
+auto BoxesPenetrate(AdmissionSolid const &left, AdmissionSolid const &right)
+  -> bool {
+  auto const axes =
+    [](GGEMSBoxPoseRecord const &pose) -> std::array<AdmissionPoint, 3U> {
+    return std::array{
+      AdmissionPoint{pose.axis_x_x, pose.axis_x_y, pose.axis_x_z},
+      AdmissionPoint{pose.axis_y_x, pose.axis_y_y, pose.axis_y_z},
+      AdmissionPoint{pose.axis_z_x, pose.axis_z_y, pose.axis_z_z},
+    };
+  };
+
+  auto const a = axes(left.pose);
+  auto const b = axes(right.pose);
+
+  AdmissionPoint const delta{
+    static_cast<double>(left.pose.center_x_pm) - right.pose.center_x_pm,
+    static_cast<double>(left.pose.center_y_pm) - right.pose.center_y_pm,
+    static_cast<double>(left.pose.center_z_pm) - right.pose.center_z_pm,
+  };
+
+  auto const separated = [&](AdmissionPoint const &axis) -> bool {
+    auto const length = std::hypot(axis[0], axis[1], axis[2]);
+    if (length == 0.0) {
+      return false;
+    }
+
+    auto const project = [&](AdmissionPoint const &v) -> double {
+      return std::abs((axis[0] * v[0]) + (axis[1] * v[1]) + (axis[2] * v[2]));
+    };
+
+    auto const radius = [&](auto const &basis,
+                            GGEMSBoxRecord const &box) -> double {
+      return (project(basis[0]) * box.half_extent_x_pm) +
+             (project(basis[1]) * box.half_extent_y_pm) +
+             (project(basis[2]) * box.half_extent_z_pm);
+    };
+
+    return project(delta) + ((left.tolerance + right.tolerance) * length) >=
+           radius(a, left.record.parameters.box) +
+             radius(b, right.record.parameters.box);
+  };
+
+  if (std::ranges::any_of(a, separated) || std::ranges::any_of(b, separated)) {
+    return false;
+  }
+
+  for (auto const &u : a) {
+    for (auto const &v : b) {
+      if (separated({(u[1] * v[2]) - (u[2] * v[1]),
+                     (u[2] * v[0]) - (u[0] * v[2]),
+                     (u[0] * v[1]) - (u[1] * v[0])})) {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
+/*!
+ * \brief Looks for physical evidence after the sibling bounds test.
+ * \param[in] world Owner of both siblings.
+ * \param[in] first Zero-based index of the first sibling.
+ * \param[in] second Zero-based index of the second sibling.
+ * \param[in] left First analytical support.
+ * \param[in] right Second analytical support.
+ * \return True for witnessed penetration. Negative samples are inconclusive.
+ */
+auto WitnessedPenetration(GGEMSWorld const &world, std::size_t first,
+                          std::size_t second, AdmissionSolid const &left,
+                          AdmissionSolid const &right) -> bool {
+  auto const band = left.tolerance + right.tolerance;
+  auto const kind = left.record.kind;
+
+  if (kind == right.record.kind && kind == GGEMSAnalyticKind::Box) {
+    if (world.GetParentVolumeId(first) == 0U &&
+        std::get<GGEMSBox>(world.GetVolume(first)).GetRotation().IsIdentity() &&
+        std::get<GGEMSBox>(world.GetVolume(second))
+          .GetRotation()
+          .IsIdentity()) {
+      return true;
+    }
+    return BoxesPenetrate(left, right);
+  }
+
+  if (kind == right.record.kind && kind == GGEMSAnalyticKind::Sphere) {
+    auto const a =
+      std::get<GGEMSSphere>(world.GetVolume(first)).GetPositionPM();
+    auto const b =
+      std::get<GGEMSSphere>(world.GetVolume(second)).GetPositionPM();
+
+    if (world.GetParentVolumeId(first) == 0U &&
+        ((a.x == b.x && a.y == b.y) || (a.y == b.y && a.z == b.z) ||
+         (a.x == b.x && a.z == b.z))) {
+      return true;
+    }
+
+    return std::hypot(static_cast<double>(left.pose.center_x_pm) -
+                        right.pose.center_x_pm,
+                      static_cast<double>(left.pose.center_y_pm) -
+                        right.pose.center_y_pm,
+                      static_cast<double>(left.pose.center_z_pm) -
+                        right.pose.center_z_pm) +
+             band <
+           static_cast<double>(left.record.parameters.sphere.radius_pm) +
+             right.record.parameters.sphere.radius_pm;
+  }
+
+  auto const inside = [band](AdmissionSolid const &source,
+                             AdmissionSolid const &target) -> bool {
+    return std::ranges::any_of(source.samples, [&](auto const &sample) -> bool {
+      return AdmissionContains(target, sample.position, -band);
+    });
+  };
+
+  return inside(left, right) || inside(right, left);
+}
+
+/*!
+ * \brief Prepares the bounded samples used by both admission and reporting.
+ * \param[in] volume Captured analytical volume with its original profile.
+ * \param[in,out] solid Posed analytical geometry receiving samples.
+ */
+auto PrepareSamples(GGEMSWorld::Volume const &volume, AdmissionSolid &solid)
+  -> void {
+  if (auto const *polygon = std::get_if<GGEMSPolyhedra>(&volume)) {
+    solid.sides = detail::BuildPolyhedraSides(*polygon);
+    solid.sections = detail::BuildPolyhedraSections(*polygon);
+  }
+  SampleAdmissionSolid(solid);
+}
+
+/*!
+ * \brief Identifies solids whose enclosing cylinder can overstate support.
+ * \param[in] volume Analytical occurrence to classify.
+ * \return True for Cons and Polyhedra.
+ */
+auto HasProfile(GGEMSWorld::Volume const &volume) noexcept -> bool {
+  return std::holds_alternative<GGEMSCons>(volume) ||
+         std::holds_alternative<GGEMSPolyhedra>(volume);
+}
+
+/*!
+ * \brief Projects the signed support of a complete axial profile.
+ * \param[in] volume Cons or Polyhedra selected by HasProfile().
+ * \param[in] pose Composed FP32 pose of this occurrence.
+ * \param[in,out] scale Only the signed minima and maxima change.
+ */
+auto ProjectProfileBounds(GGEMSWorld::Volume const &volume,
+                          GGEMSBoxPoseRecord const &pose, SurfaceScale &scale)
+  -> void {
+  auto const *polygon = std::get_if<GGEMSPolyhedra>(&volume);
+  auto const *cone = std::get_if<GGEMSCons>(&volume);
+
+  // The navigation cylinder can include empty space behind an off-center
+  // profile. Linear sections attain their support at a profile plane.
+  std::array const rows{
+    AdmissionPoint{pose.axis_x_x, pose.axis_y_x, pose.axis_z_x},
+    AdmissionPoint{pose.axis_x_y, pose.axis_y_y, pose.axis_z_y},
+    AdmissionPoint{pose.axis_x_z, pose.axis_y_z, pose.axis_z_z},
+  };
+
+  AdmissionPoint const center{pose.center_x_pm, pose.center_y_pm,
+                              pose.center_z_pm};
+  scale.minimum_pm.fill(std::numeric_limits<double>::infinity());
+  scale.maximum_pm.fill(-std::numeric_limits<double>::infinity());
+
+  for (std::size_t axis = 0U; axis < rows.size(); ++axis) {
+    auto const [x, y, z] = rows[axis];
+    auto const radial = std::hypot(x, y);
+    auto const add = [&](float height, float radius,
+                         std::pair<double, double> projection) -> void {
+      auto const [low, high] = projection;
+      auto const origin = center[axis] + (z * height);
+      scale.minimum_pm[axis] =
+        std::min(scale.minimum_pm[axis], origin - (radius * low));
+      scale.maximum_pm[axis] =
+        std::max(scale.maximum_pm[axis], origin + (radius * high));
+    };
+
+    if (cone != nullptr) {
+      auto const half = static_cast<float>(cone->GetHalfLengthPM());
+      add(-half, static_cast<float>(cone->GetNegativeZOuterRadiusPM()),
+          {radial, radial});
+      add(half, static_cast<float>(cone->GetPositiveZOuterRadiusPM()),
+          {radial, radial});
+    } else {
+      auto const pitch = 2.0 * std::numbers::pi / polygon->GetSideCount();
+      auto const angle =
+        std::atan2(y, x) -
+        static_cast<double>(units::ToRadians(polygon->GetStartAngle()));
+
+      // Radii are apothems. Project the closest vertex in either direction.
+      auto const factor = radial / std::cos(pitch * 0.5);
+      auto const high = factor * std::cos(std::remainder(angle, pitch));
+      auto const low =
+        factor * std::cos(std::remainder(angle + std::numbers::pi, pitch));
+
+      for (auto const &plane : polygon->GetZProfilePM()) {
+        add(static_cast<float>(plane.z_pm),
+            static_cast<float>(plane.outer_radius_pm), {low, high});
+      }
+    }
   }
 }
 
-// -----------------------------------------------------------------------------
+/*!
+ * \brief Tests direct analytical children against all six World faces.
+ * \param[in] volume Authored analytical shape.
+ * \param[in] child Posed record with any required diagnostic samples.
+ * \param[in] bounds Existing navigation scale for this occurrence.
+ * \param[in] limit World half extents including the joint surface band.
+ * \return True if the support or a bounded sample exceeds a face.
+ */
+auto OutsideWorld(GGEMSWorld::Volume const &volume, AdmissionSolid const &child,
+                  SurfaceScale const &bounds, AdmissionPoint const &limit)
+  -> bool {
+  auto const exceeds = [&](AdmissionPoint const &point) -> bool {
+    return std::abs(point[0]) > limit[0] || std::abs(point[1]) > limit[1] ||
+           std::abs(point[2]) > limit[2];
+  };
 
-auto GGEMSWorld::ValidateVoxelizedVolume(std::size_t index) const -> void {
-  auto const *volume = GetVoxelizedVolume(index);
-  auto const [center, rotation] = BuildVolumePose(index);
+  if (HasProfile(volume)) {
+    // A fitting cylinder proves containment. Only an uncertain root
+    // needs the signed support, independent of its sibling count.
+    if (!exceeds(bounds.envelope_pm)) {
+      return false;
+    }
+
+    auto support = bounds;
+    ProjectProfileBounds(volume, child.pose, support);
+
+    for (std::size_t axis = 0U; axis < limit.size(); ++axis) {
+      if (support.minimum_pm[axis] < -limit[axis] ||
+          support.maximum_pm[axis] > limit[axis]) {
+        return true;
+      }
+    }
+
+    return false;
+  }
+
+  if ((child.record.kind == GGEMSAnalyticKind::Tubs ||
+       child.record.kind == GGEMSAnalyticKind::Ellipsoid) &&
+      exceeds(bounds.envelope_pm)) {
+    return true;
+  }
+
+  return std::ranges::any_of(child.samples, [&](auto const &sample) -> bool {
+    return exceeds(sample.position);
+  });
+}
+
+/*!
+ * \brief Projects the authored grid box before packing or navigation padding.
+ * \param[in] world Source of the current rigid placement.
+ * \param[in] index Physical index of a grid.
+ * \return Signed bounds and absolute World envelope in picometers.
+ */
+auto GridSupport(GGEMSWorld const &world, std::size_t index) -> SurfaceScale {
+  auto const *volume = world.GetVoxelizedVolume(index);
+  auto const [center, rotation] = world.BuildVolumePose(index);
   auto const &size = volume->GetSize();
 
   // Keep fractional-picometer half extents for odd full sizes.
@@ -2224,11 +2540,7 @@ auto GGEMSWorld::ValidateVoxelizedVolume(std::size_t index) const -> void {
     std::array{rotation.axis_x.z, rotation.axis_y.z, rotation.axis_z.z},
   };
 
-  std::array const world_half{
-    static_cast<double>(half_extent_pm_.x),
-    static_cast<double>(half_extent_pm_.y),
-    static_cast<double>(half_extent_pm_.z),
-  };
+  SurfaceScale scale;
 
   // Use the existing Box support envelope without FP32 packing or a band.
   for (std::size_t axis = 0U; axis < half.size(); ++axis) {
@@ -2238,9 +2550,28 @@ auto GGEMSWorld::ValidateVoxelizedVolume(std::size_t index) const -> void {
       envelope += std::abs(rows[axis][column]) * half[column];
     }
 
-    if (envelope > world_half[axis]) {
+    auto const radius = envelope - std::abs(center[axis]);
+    scale.envelope_pm[axis] = envelope;
+    scale.minimum_pm[axis] = center[axis] - radius;
+    scale.maximum_pm[axis] = center[axis] + radius;
+  }
+  return scale;
+}
+
+} // namespace
+
+auto GGEMSWorld::ValidateVoxelizedVolume(std::size_t index) const -> void {
+  auto const scale = GridSupport(*this, index);
+  std::array const world_half{
+    static_cast<double>(half_extent_pm_.x),
+    static_cast<double>(half_extent_pm_.y),
+    static_cast<double>(half_extent_pm_.z),
+  };
+
+  for (std::size_t axis = 0U; axis < world_half.size(); ++axis) {
+    if (scale.envelope_pm[axis] > world_half[axis]) {
       throw core::GGEMSRecoverable(
-        "Voxelized volume outer box extends outside World.");
+        std::format("Grid ID {} outer box extends outside World.", index + 1U));
     }
   }
 
@@ -2251,6 +2582,7 @@ auto GGEMSWorld::ValidateVoxelizedVolume(std::size_t index) const -> void {
 
 auto GGEMSWorld::ValidateHierarchy() const -> void {
   std::vector<std::optional<AdmissionSolid>> solids(volumes_.size());
+  std::vector<SurfaceScale> bounds(volumes_.size());
   auto const world_spacing = WorldSpacingPM(half_extent_pm_);
   auto const world_tolerance = GetNavigationTolerancePM();
 
@@ -2262,13 +2594,15 @@ auto GGEMSWorld::ValidateHierarchy() const -> void {
         ValidateMeshShells(mesh->GetData(),
                            volumes_[index].mesh_bvh->shell_roots, translated);
       }
-      auto const scale =
-        BuildMeshSurfaceScale(*mesh, BuildOccurrencePose(index), translated);
+
+      auto const scale = BuildMeshSurfaceScale(
+        *mesh, PackOccurrencePose(*this, index), translated);
 
       if (scale.envelope_pm[0] > static_cast<double>(half_extent_pm_.x) ||
           scale.envelope_pm[1] > static_cast<double>(half_extent_pm_.y) ||
           scale.envelope_pm[2] > static_cast<double>(half_extent_pm_.z)) {
-        throw core::GGEMSRecoverable("Mesh extends outside World.");
+        throw core::GGEMSRecoverable(
+          std::format("Mesh ID {} extends outside World.", index + 1U));
       }
 
       RequireFeatureBands(scale, RequiredTolerancePM(scale, world_spacing));
@@ -2280,34 +2614,33 @@ auto GGEMSWorld::ValidateHierarchy() const -> void {
       continue;
     }
 
-    auto const pose = BuildOccurrencePose(index);
-    auto const tolerance = ValidateVolume(index, pose, world_spacing);
+    auto const pose = PackOccurrencePose(*this, index);
+    ValidateWorldContainment(index);
+    auto const &volume = GetVolume(index);
+    bounds[index] = std::visit(
+      [&](auto const &shape) -> SurfaceScale {
+        return BuildSurfaceScale(shape, pose);
+      },
+      volume);
 
-    auto centered_pose = pose;
-    centered_pose.center_x_pm = 0.0F;
-    centered_pose.center_y_pm = 0.0F;
-    centered_pose.center_z_pm = 0.0F;
+    auto const tolerance = RequiredTolerancePM(bounds[index], world_spacing);
+    RequireFeatureBands(bounds[index], tolerance);
 
     AdmissionSolid solid{
       .record = BuildAnalyticVolumeRecord(0U, index, pose, tolerance),
       .pose = pose,
-      .radius = std::visit(
-        [&](auto const &shape) -> AdmissionPoint {
-          return BuildSurfaceScale(shape, centered_pose).envelope_pm;
-        },
-        GetVolume(index)),
       .tolerance = tolerance,
       .sides = {},
       .sections = {},
       .samples = {},
     };
 
-    if (auto const *polygon = std::get_if<GGEMSPolyhedra>(&GetVolume(index))) {
-      solid.sides = detail::BuildPolyhedraSides(*polygon);
-      solid.sections = detail::BuildPolyhedraSections(*polygon);
+    // An independent World profile needs samples only as a physical mother.
+    if (!HasProfile(volume) || volumes_[index].parent_volume_id != 0U ||
+        GetRepeaterGroupId(index) != 0U) {
+      PrepareSamples(volume, solid);
     }
 
-    SampleAdmissionSolid(solid);
     solids[index] = std::move(solid);
   }
 
@@ -2328,29 +2661,15 @@ auto GGEMSWorld::ValidateHierarchy() const -> void {
 
     if (parent_id == 0U) {
       auto const band = child.tolerance + world_tolerance;
-      // These curved envelopes are actual supports, not conservative cylinders.
-      if (child.record.kind == GGEMSAnalyticKind::Tubs ||
-          child.record.kind == GGEMSAnalyticKind::Ellipsoid) {
-        AdmissionPoint const center{
-          child.pose.center_x_pm,
-          child.pose.center_y_pm,
-          child.pose.center_z_pm,
-        };
-        for (std::size_t axis = 0U; axis < 3U; ++axis) {
-          outside = outside || std::abs(center[axis]) + child.radius[axis] >
-                                 world_half[axis] + band;
-        }
-      }
-
-      outside =
-        outside ||
-        std::ranges::any_of(child.samples, [&](auto const &sample) -> bool {
-          return std::abs(sample.position[0]) > world_half[0] + band ||
-                 std::abs(sample.position[1]) > world_half[1] + band ||
-                 std::abs(sample.position[2]) > world_half[2] + band;
-        });
+      outside = OutsideWorld(
+        GetVolume(index), child, bounds[index],
+        {world_half[0] + band, world_half[1] + band, world_half[2] + band});
     } else {
-      auto const &parent = *solids[parent_id - 1U];
+      auto &parent = *solids[parent_id - 1U];
+
+      if (parent.samples.empty()) {
+        PrepareSamples(GetVolume(parent_id - 1U), parent);
+      }
 
       auto const band = parent.tolerance + child.tolerance;
 
@@ -2388,56 +2707,27 @@ auto GGEMSWorld::ValidateHierarchy() const -> void {
     }
   }
 
-  for (std::size_t first = 0U; first < solids.size(); ++first) {
-    if (!solids[first]) {
+  // Admission compares only roots of the same physical expansion. Each
+  // nested expansion receives its own nonzero group under a single parent.
+  std::unordered_map<std::uint32_t, std::vector<std::size_t>> expansions;
+  for (std::size_t second = 0U; second < solids.size(); ++second) {
+    auto const group = GetRepeaterGroupId(second);
+    if (group == 0U) {
       continue;
     }
 
-    for (std::size_t second = first + 1U; second < solids.size(); ++second) {
-      if (!solids[second] || volumes_[first].parent_volume_id !=
-                               volumes_[second].parent_volume_id) {
-        continue;
-      }
-
-      ValidateSimplePair(first, second);
-
-      auto const &left = *solids[first];
-      auto const &right = *solids[second];
-
-      AdmissionPoint const separation{
-        std::abs(static_cast<double>(left.pose.center_x_pm) -
-                 right.pose.center_x_pm),
-        std::abs(static_cast<double>(left.pose.center_y_pm) -
-                 right.pose.center_y_pm),
-        std::abs(static_cast<double>(left.pose.center_z_pm) -
-                 right.pose.center_z_pm),
-      };
-
-      if (separation[0] >= left.radius[0] + right.radius[0] ||
-          separation[1] >= left.radius[1] + right.radius[1] ||
-          separation[2] >= left.radius[2] + right.radius[2]) {
-        continue;
-      }
-
-      auto const band = left.tolerance + right.tolerance;
-
-      bool const penetration =
-        std::ranges::any_of(left.samples,
-                            [&](auto const &sample) -> bool {
-                              return AdmissionContains(right, sample.position,
-                                                       -band);
-                            }) ||
-        std::ranges::any_of(right.samples, [&](auto const &sample) -> bool {
-          return AdmissionContains(left, sample.position, -band);
-        });
-
-      if (penetration && !OrderedPair(first, second)) {
+    auto const &right = *solids[second];
+    auto &copies = expansions[group];
+    for (auto first : copies) {
+      if (IntersectingBounds(*this, first, second, bounds) &&
+          WitnessedPenetration(*this, first, second, *solids[first], right)) {
         throw core::GGEMSRecoverable(std::format(
-          "Analytical occurrences {} and {} have overlapping interiors "
-          "(bounded sampling diagnostic).",
-          first + 1U, second + 1U));
+          "Repeater group {} under parent {} has overlapping interiors "
+          "in copies {} and {}. Check spacing and orientation.",
+          group, GetParentVolumeId(second), first + 1U, second + 1U));
       }
     }
+    copies.push_back(second);
   }
 }
 
@@ -2580,42 +2870,369 @@ auto GGEMSWorld::BuildPublishedGeometry() const -> PublishedGeometry {
 }
 
 // -----------------------------------------------------------------------------
-auto GGEMSWorld::BuildOccurrencePose(std::size_t index) const
-  -> GGEMSBoxPoseRecord {
-  auto const [center, rotation] = BuildVolumePose(index);
+namespace {
 
-  Position3PM authored_center{};
+/*!
+ * \brief Refines nominal bounds where the navigation scale is conservative.
+ * \param[in] world Source of the current analytical placement.
+ * \param[in] index Physical index of the volume.
+ * \param[in] pose Composed FP32 pose used for support projection.
+ * \param[in,out] scale Only the diagnostic copy of the signed bounds changes.
+ */
+auto RefineSiblingBounds(GGEMSWorld const &world, std::size_t index,
+                         GGEMSBoxPoseRecord const &pose, SurfaceScale &scale)
+  -> void {
+  auto const &volume = world.GetVolume(index);
+  // Match authored grid faces at contact, including centers rounded by FP32.
 
-  if (auto const *mesh = GetMeshVolume(index)) {
-    authored_center = mesh->GetPositionPM();
-  } else if (auto const *voxelized = GetVoxelizedVolume(index)) {
-    authored_center = voxelized->GetPositionPM();
-  } else {
-    authored_center = std::visit(
-      [](auto const &shape) -> Position3PM { return shape.GetPositionPM(); },
-      GetVolume(index));
+  if (world.GetParentVolumeId(index) == 0U) {
+    auto const set = [&](Position3PM center, HalfExtent3PM half) -> void {
+      std::array const coordinates{center.x, center.y, center.z};
+      std::array const extent{half.x, half.y, half.z};
+
+      for (std::size_t axis = 0U; axis < coordinates.size(); ++axis) {
+        auto const radius = static_cast<CoordinatePM>(extent[axis]);
+        scale.minimum_pm[axis] =
+          static_cast<double>(coordinates[axis] - radius);
+        scale.maximum_pm[axis] =
+          static_cast<double>(coordinates[axis] + radius);
+      }
+    };
+
+    if (auto const *box = std::get_if<GGEMSBox>(&volume);
+        box != nullptr && box->GetRotation().IsIdentity()) {
+      set(box->GetPositionPM(), box->GetHalfExtentPM());
+      return;
+    }
+
+    if (auto const *sphere = std::get_if<GGEMSSphere>(&volume)) {
+      auto const radius = sphere->GetRadiusPM();
+      set(sphere->GetPositionPM(), {.x = radius, .y = radius, .z = radius});
+      return;
+    }
   }
 
-  auto const direct_child = volumes_[index].parent_volume_id == 0U;
-
-  return {
-    .center_x_pm = direct_child ? static_cast<float>(authored_center.x)
-                                : static_cast<float>(center[0]),
-    .center_y_pm = direct_child ? static_cast<float>(authored_center.y)
-                                : static_cast<float>(center[1]),
-    .center_z_pm = direct_child ? static_cast<float>(authored_center.z)
-                                : static_cast<float>(center[2]),
-    .axis_x_x = static_cast<float>(rotation.axis_x.x),
-    .axis_x_y = static_cast<float>(rotation.axis_x.y),
-    .axis_x_z = static_cast<float>(rotation.axis_x.z),
-    .axis_y_x = static_cast<float>(rotation.axis_y.x),
-    .axis_y_y = static_cast<float>(rotation.axis_y.y),
-    .axis_y_z = static_cast<float>(rotation.axis_y.z),
-    .axis_z_x = static_cast<float>(rotation.axis_z.x),
-    .axis_z_y = static_cast<float>(rotation.axis_z.y),
-    .axis_z_z = static_cast<float>(rotation.axis_z.z),
-  };
+  if (HasProfile(volume)) {
+    ProjectProfileBounds(volume, pose, scale);
+  }
 }
+
+/*!
+ * \brief Identifies one physical sibling independently of label uniqueness.
+ * \param[in] world Validated source scene.
+ * \param[in] index Physical index in the scene.
+ * \return Optional display name, volume family and one-based ID.
+ */
+auto DescribeSibling(GGEMSWorld const &world, std::size_t index)
+  -> std::string {
+  auto const describe = [index](auto const &shape,
+                                std::string_view family) -> std::string {
+    auto const &name = shape.GetName();
+    return std::format("{} ({}, ID {})", name.empty() ? "Unnamed" : name,
+                       family, index + 1U);
+  };
+
+  if (auto const *mesh = world.GetMeshVolume(index)) {
+    return describe(*mesh, "mesh");
+  }
+
+  if (auto const *grid = world.GetVoxelizedVolume(index)) {
+    return describe(*grid, "grid");
+  }
+
+  auto const &volume = world.GetVolume(index);
+  return std::visit(
+    [&](auto const &shape) -> std::string {
+      using Shape = std::remove_cvref_t<decltype(shape)>;
+      if constexpr (std::is_same_v<Shape, GGEMSBox>) {
+        return describe(shape, "Box");
+      } else if constexpr (std::is_same_v<Shape, GGEMSSphere>) {
+        return describe(shape, "Sphere");
+      } else if constexpr (std::is_same_v<Shape, GGEMSTubs>) {
+        return describe(shape, "Tubs");
+      } else if constexpr (std::is_same_v<Shape, GGEMSEllipsoid>) {
+        return describe(shape, "Ellipsoid");
+      } else if constexpr (std::is_same_v<Shape, GGEMSTrd>) {
+        return describe(shape, "Trd");
+      } else if constexpr (std::is_same_v<Shape, GGEMSTrap>) {
+        return describe(shape, "Trap");
+      } else if constexpr (std::is_same_v<Shape, GGEMSCons>) {
+        return describe(shape, "Cons");
+      } else {
+        return describe(shape, "Polyhedra");
+      }
+    },
+    volume);
+}
+
+/*! \brief Counts competing instances of one authored pair. */
+struct OverlapGroup {
+  /*! \brief Representative first physical index. */
+  std::size_t first{};
+
+  /*! \brief Its competing sibling's physical index. */
+  std::size_t second{};
+
+  /*! \brief Number of affected physical pairs. */
+  std::size_t count{};
+
+  /*! \brief True if the representative pair has a physical witness. */
+  bool penetration{};
+};
+
+/*!
+ * \brief Identifies copies sharing outgoing declarations and one parent.
+ * \param[in] world Validated source of physical placements.
+ * \param[in] index Zero-based placement index.
+ * \return First physical ID of the expansion or the singleton's own ID.
+ */
+auto ExpansionRoot(GGEMSWorld const &world, std::size_t index)
+  -> std::uint32_t {
+  auto const group = world.GetRepeaterGroupId(index);
+
+  return group != 0U ? group : static_cast<std::uint32_t>(index + 1U);
+}
+
+/*! \brief Current sibling collections and on-demand analytical evidence. */
+struct OverlapScan {
+  /*! \brief Physical indices or expansion root IDs in insertion order. */
+  using Indices = std::vector<std::size_t>;
+
+  /*! \brief Physical indices keyed by first root ID, including singletons. */
+  std::vector<Indices> expansions;
+
+  /*! \brief Expansion roots keyed by physical parent ID. */
+  std::vector<Indices> siblings;
+
+  /*! \brief Expansion roots keyed by the captured authoring identity. */
+  std::vector<Indices> authored;
+
+  /*! \brief Unpadded support in physical order. */
+  std::vector<SurfaceScale> bounds;
+
+  /*! \brief Samples only for analytical candidates with no ordering. */
+  std::unordered_map<std::size_t, AdmissionSolid> solids;
+};
+
+/*!
+ * \brief Skips intra-group comparisons already settled during validation.
+ * \param[in] world Validated source scene.
+ * \param[in] scan Current physical expansions.
+ * \param[in] root First VolumeID of a group.
+ * \return True for singletons and groups checked by box or ball separation.
+ */
+auto ResolvedExpansion(GGEMSWorld const &world, OverlapScan const &scan,
+                       std::size_t root) -> bool {
+  if (scan.expansions[root].size() == 1U) {
+    return true;
+  }
+
+  auto const &volume = world.GetVolume(root - 1U);
+
+  return std::holds_alternative<GGEMSBox>(volume) ||
+         std::holds_alternative<GGEMSSphere>(volume);
+}
+
+/*!
+ * \brief Gathers only direct competitors and their signed support.
+ * \param[in] world Source of the current rigid poses and OBJ offsets.
+ * \return Host-only collections keyed by physical and authored IDs.
+ */
+auto BuildOverlapScan(GGEMSWorld const &world) -> OverlapScan {
+  auto const count = world.GetVolumeCount();
+  OverlapScan scan;
+  scan.expansions.resize(count + 1U);
+  scan.siblings.resize(count + 1U);
+  scan.authored.resize(count + 1U);
+  scan.bounds.resize(count);
+
+  for (std::size_t index = 0U; index < count; ++index) {
+    auto const root = ExpansionRoot(world, index);
+
+    if (scan.expansions[root].empty()) {
+      scan.siblings[world.GetParentVolumeId(index)].push_back(root);
+      scan.authored[world.GetAuthoredGroupId(index)].push_back(root);
+    }
+
+    scan.expansions[root].push_back(index);
+  }
+
+  for (std::size_t index = 0U; index < count; ++index) {
+    if (scan.siblings[world.GetParentVolumeId(index)].size() == 1U &&
+        ResolvedExpansion(world, scan, ExpansionRoot(world, index))) {
+      continue;
+    }
+
+    auto &scale = scan.bounds[index];
+
+    if (world.GetVoxelizedVolume(index) != nullptr) {
+      scale = GridSupport(world, index);
+      continue;
+    }
+
+    auto const pose = PackOccurrencePose(world, index);
+
+    if (auto const *mesh = world.GetMeshVolume(index)) {
+      scale =
+        BuildMeshSurfaceScale(*mesh, pose, mesh->BuildTranslatedVertices());
+      continue;
+    }
+
+    scale = std::visit(
+      [&](auto const &shape) -> SurfaceScale {
+        return BuildSurfaceScale(shape, pose);
+      },
+      world.GetVolume(index));
+    RefineSiblingBounds(world, index, pose, scale);
+  }
+
+  return scan;
+}
+
+/*!
+ * \brief Reuses samples when several conflicts involve the same solid.
+ * \param[in] world Source of analytical predicates.
+ * \param[in,out] scan Current support and cached samples.
+ * \param[in] index Zero-based physical index of an analytical occurrence.
+ * \return Analytical evidence for the current placement.
+ */
+auto DiagnosticSolid(GGEMSWorld const &world, OverlapScan &scan,
+                     std::size_t index) -> AdmissionSolid const & {
+  auto [it, inserted] = scan.solids.try_emplace(index);
+
+  if (inserted) {
+    auto &value = it->second;
+    value.record = world.BuildAnalyticVolumeRecord(0U, index);
+    value.pose = PackOccurrencePose(world, index);
+    value.tolerance = RequiredTolerancePM(
+      scan.bounds[index], WorldSpacingPM(world.GetHalfExtentPM()));
+    PrepareSamples(world.GetVolume(index), value);
+  }
+
+  return it->second;
+}
+
+/*!
+ * \brief Accumulates one sibling comparison per unordered physical pair.
+ * \param[in] world Validated scene with its compiled priority graph.
+ * \param[in,out] scan Current placement collections and samples.
+ * \param[in] left First physical expansion root ID.
+ * \param[in] right Second root ID, possibly the same for uncertain copies.
+ * \param[in,out] groups Conflicts for the current authored identity.
+ */
+auto CompareExpansions(GGEMSWorld const &world, OverlapScan &scan,
+                       std::size_t left, std::size_t right,
+                       std::map<std::uint32_t, OverlapGroup> &groups) -> void {
+  bool checked = !world.HasPriorities() || left == right;
+
+  for (auto first : scan.expansions[left]) {
+    for (auto second : scan.expansions[right]) {
+      if ((left == right && first >= second) ||
+          !IntersectingBounds(world, first, second, scan.bounds)) {
+        continue;
+      }
+
+      // All copies in this physical expansion share declarations and a
+      // parent. An individual copy cannot be a distinct priority target.
+      if (!checked) {
+        if (detail::OrderedPair(world, first, second)) {
+          return;
+        }
+
+        checked = true;
+      }
+
+      auto &group = groups[world.GetAuthoredGroupId(second)];
+      ++group.count;
+
+      if (group.penetration) {
+        continue;
+      }
+
+      group.first = first;
+      group.second = second;
+
+      if (left != right && IsAnalytical(world, first) &&
+          IsAnalytical(world, second)) {
+        group.penetration = WitnessedPenetration(
+          world, first, second, DiagnosticSolid(world, scan, first),
+          DiagnosticSolid(world, scan, second));
+      }
+    }
+  }
+}
+
+/*!
+ * \brief Describes the evidence and remedy for one affected authored pair.
+ * \param[in] world Source of presentation labels and physical IDs.
+ * \param[in] group Nonempty set of unordered bounds intersections.
+ * \return One warning with a representative physical pair.
+ */
+auto OverlapMessage(GGEMSWorld const &world, OverlapGroup const &group)
+  -> std::string {
+  auto const copies_of_one =
+    ExpansionRoot(world, group.first) == ExpansionRoot(world, group.second);
+
+  return std::format(
+    "Bounding boxes overlap for {} and {}. {} {} affected. {} "
+    "{} Navigation may miss a boundary or report an ambiguous owner.",
+    DescribeSibling(world, group.first), DescribeSibling(world, group.second),
+    group.count, group.count == 1U ? "pair" : "pairs",
+    group.penetration ? "Physical penetration detected." : "Possible overlap.",
+    copies_of_one
+      ? "Check repeater spacing and orientation. Priority cannot repair a "
+        "repeater."
+      : "No priority orders this pair. Check placement. For intentional "
+        "overlap, declare higher.set_priority_over(lower) before attaching "
+        "the higher volume.");
+}
+
+} // namespace
+
+auto detail::BuildOverlapWarnings(GGEMSWorld const &world)
+  -> std::vector<std::string> {
+  auto scan = BuildOverlapScan(world);
+  constexpr std::size_t k_detail_limit = 8U;
+  std::vector<std::string> messages;
+  std::size_t omitted{};
+
+  for (auto const &roots : scan.authored) {
+    // Finish one authored identity at a time, keeping at most one row.
+    std::map<std::uint32_t, OverlapGroup> groups;
+
+    for (auto left : roots) {
+      auto const parent = world.GetParentVolumeId(left - 1U);
+      auto const id = world.GetAuthoredGroupId(left - 1U);
+      for (auto right : scan.siblings[parent]) {
+        auto const key = world.GetAuthoredGroupId(right - 1U);
+
+        if (key < id || (key == id && left > right) ||
+            (left == right && ResolvedExpansion(world, scan, left))) {
+          continue;
+        }
+
+        CompareExpansions(world, scan, left, right, groups);
+      }
+    }
+
+    for (auto const &[key, group] : groups) {
+      if (messages.size() == k_detail_limit) {
+        ++omitted;
+        continue;
+      }
+
+      messages.push_back(OverlapMessage(world, group));
+    }
+  }
+
+  if (omitted != 0U) {
+    messages.push_back(std::format("{} additional overlap groups omitted. "
+                                   "Check sibling placements and priorities.",
+                                   omitted));
+  }
+
+  return messages;
+} // namespace
 
 // -----------------------------------------------------------------------------
 
@@ -2626,7 +3243,7 @@ auto GGEMSWorld::BuildBoxPoseRecord(std::size_t index) const
     return std::nullopt;
   }
 
-  return BuildOccurrencePose(index);
+  return PackOccurrencePose(*this, index);
 }
 
 // -----------------------------------------------------------------------------
@@ -2639,8 +3256,9 @@ auto GGEMSWorld::BuildAnalyticAuxiliaryData(std::size_t index) const
 
   if (auto const *solid = std::get_if<GGEMSPolyhedra>(&GetVolume(index))) {
     auto data = detail::BuildPolyhedraData(*solid);
-    auto const pose = BuildOccurrencePose(index);
+    auto const pose = PackOccurrencePose(*this, index);
     std::memcpy(data.data(), &pose, sizeof(pose));
+
     return data;
   }
 
@@ -2792,7 +3410,7 @@ auto GGEMSWorld::BuildAuxiliaryLayout(bool prepare_bounds) const
         placement.translated = mesh->BuildTranslatedVertices();
 
         auto const scale = BuildMeshSurfaceScale(
-          *mesh, BuildOccurrencePose(index), placement.translated);
+          *mesh, PackOccurrencePose(*this, index), placement.translated);
         placement.tolerance_pm =
           SetOccurrenceBounds(occurrence, scale, world_spacing);
       }
@@ -2808,7 +3426,7 @@ auto GGEMSWorld::BuildAuxiliaryLayout(bool prepare_bounds) const
       occurrence.record_index = analytic_index++;
 
       if (prepare_bounds) {
-        auto const pose = BuildOccurrencePose(index);
+        auto const pose = PackOccurrencePose(*this, index);
         auto const scale = std::visit(
           [&](auto const &shape) -> SurfaceScale {
             return BuildSurfaceScale(shape, pose);
@@ -2989,7 +3607,7 @@ auto GGEMSWorld::BuildVoxelizedVolumeRecord(
   auto const &size = volume.GetSize();
 
   GGEMSVoxelizedVolumeRecord record{
-    .pose = BuildOccurrencePose(index),
+    .pose = PackOccurrencePose(*this, index),
     .dimension_x = static_cast<std::uint32_t>(dimensions[0]),
     .dimension_y = static_cast<std::uint32_t>(dimensions[1]),
     .dimension_z = static_cast<std::uint32_t>(dimensions[2]),
@@ -3111,6 +3729,7 @@ auto GGEMSWorld::BuildVoxelizedVolumeRecords() const
   std::vector<GGEMSVoxelizedVolumeRecord> records;
   std::uint64_t label_offset{};
   std::uint32_t palette_offset{};
+
   for (std::size_t index = 0U; index < volumes_.size(); ++index) {
     if (auto const *volume = GetVoxelizedVolume(index)) {
       records.push_back(
@@ -3120,6 +3739,7 @@ auto GGEMSWorld::BuildVoxelizedVolumeRecords() const
         static_cast<std::uint32_t>(volume->GetMaterials().size());
     }
   }
+
   return records;
 }
 
@@ -3139,6 +3759,7 @@ auto GGEMSWorld::BuildAnalyticAuxiliaryBuffer(
 
   if (volumes_.size() <= 1U && GetVoxelizedVolume(0U) == nullptr &&
       GetMeshVolume(0U) == nullptr) {
+
     return BuildAnalyticAuxiliaryData();
   }
 
@@ -3171,7 +3792,7 @@ auto GGEMSWorld::BuildAnalyticAuxiliaryBuffer(
 
       auto const &placement = layout.mesh_placements[link.record_index];
       GGEMSMeshOccurrenceRecord const record{
-        .pose = BuildOccurrencePose(index),
+        .pose = PackOccurrencePose(*this, index),
         .tolerance_pm = placement.tolerance_pm,
         .material_id = mesh_material_ids[link.record_index],
         .asset_offset = static_cast<std::uint32_t>(offset),
@@ -3329,7 +3950,7 @@ auto GGEMSWorld::BuildAnalyticVolumeRecord(std::uint32_t material_id,
     return {};
   }
 
-  auto const pose = BuildOccurrencePose(index);
+  auto const pose = PackOccurrencePose(*this, index);
 
   auto const tolerance = std::visit(
     [&](auto const &shape) -> float {

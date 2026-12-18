@@ -52,7 +52,7 @@ try:
     gantry.set_radii(350.0, 328.0, "mm")
     gantry.set_length(300.0, "mm")
     gantry.set_material("Air")
-    # gantry.set_priority_over(xcat)
+    gantry.set_priority_over(xcat)
 
     block = ggems.geometry.GGEMSBox("PET Block")
     block.set_size(20, 34, 290, "mm")

@@ -211,13 +211,13 @@ TEST(GGEMSPhysicalHierarchy, RejectsProtrudingDaughtersAtEveryLevel) {
   EXPECT_THROW(rotated.Validate(), GGEMSRecoverable);
 }
 
-// Rejects intersecting siblings even when both fit within their mother.
-TEST(GGEMSPhysicalHierarchy, RejectsSiblingInteriorOverlapInsideAMother) {
+// Admits intersecting siblings when both fit inside their physical mother.
+TEST(GGEMSPhysicalHierarchy, AdmitsSiblingInteriorOverlapInsideAMother) {
   auto overlap = World();
   overlap.AddVolume(Box(80_mm, 60_mm, 60_mm))
     .AddVolume(Box(), 1U)
     .AddVolume(Box(), 1U);
-  EXPECT_THROW(overlap.Validate(), GGEMSRecoverable);
+  EXPECT_NO_THROW(overlap.Validate());
 
   auto mixed = World();
   GGEMSSphere sphere;
@@ -230,7 +230,7 @@ TEST(GGEMSPhysicalHierarchy, RejectsSiblingInteriorOverlapInsideAMother) {
     .AddVolume(Box(30_mm, 30_mm, 30_mm), 2U)
     .AddVolume(sphere, 3U)
     .AddVolume(rotated, 3U);
-  EXPECT_THROW(mixed.Validate(), GGEMSRecoverable);
+  EXPECT_NO_THROW(mixed.Validate());
 }
 
 // Distinguishes a hollow mother's empty bore from its physical wall.

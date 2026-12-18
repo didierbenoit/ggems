@@ -21,7 +21,7 @@
 
 /*!
  * \file
- * \brief Verifies physical owner transitions through analytic and mesh volumes.
+ * \brief Checks physical owner transitions and overlap warnings at publication.
  *
  * \author Julien BERT <julien.bert@univ-brest.fr>
  * \author Didier BENOIT <didier.benoit@inserm.fr>
@@ -38,6 +38,7 @@
 #include <filesystem>
 #include <format>
 #include <fstream>
+#include <initializer_list>
 #include <ios>
 #include <limits>
 #include <memory>
@@ -47,6 +48,7 @@
 #include <span>
 #include <sstream>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -71,6 +73,7 @@
 #include "GGEMS/geometry/GGEMSSphere.hh"
 #include "GGEMS/geometry/GGEMSVolumeAuthoring.hh"
 #include "GGEMS/geometry/GGEMSWorld.hh"
+#include "GGEMS/logging/GGEMSLogger.hh"
 #include "GGEMS/materials/GGEMSEMMaterialPackage.hh"
 #include "GGEMS/materials/GGEMSMaterial.hh"
 #include "GGEMS/materials/builtins/GGEMSBuiltInMaterials.hh"
@@ -584,7 +587,370 @@ struct SingleWorker {
 
   std::uint32_t previous;
 };
+
+class GeometryWarningSink final : public LogSink {
+public:
+  explicit GeometryWarningSink(std::vector<std::string> &messages)
+      : messages_{messages} {}
+
+  auto Write(RenderedLogLine &&line) -> void override {
+    if (line.level == LogLevel::Warn && line.module == "Geometry") {
+      messages_.push_back(std::move(line.msg));
+    }
+  }
+
+private:
+  std::vector<std::string> &messages_;
+};
+
+class GGEMSOverlapWarnings : public GGEMSNavigationDeviceTest {
+protected:
+  auto SetUp() -> void override {
+    GGEMSLogger::GetInstance().AddSink(
+      std::make_unique<GeometryWarningSink>(warnings));
+  }
+
+  auto TearDown() -> void override { GGEMSLogger::GetInstance().ClearSinks(); }
+
+  auto Initialize(GGEMSRun &run,
+                  std::shared_ptr<geometry::GGEMSWorld> const &world) -> void {
+    auto random = std::make_shared<random::GGEMSRandom>();
+    random->SetEngine("philox").SetSeed(31U);
+    run.SetRandom(random);
+    // Any executed history stays clear of the diagnostic fixtures.
+    auto source = std::make_shared<sources::GGEMSSource>();
+    source->SetAnalytic()
+      .SetPrimaryCount(1U)
+      .SetEmittedParticleType(particles::GGEMSParticleType::Aionino)
+      .SetPositionPicoMeter(0, (75_mm).value, 0)
+      .SetDirection(1, 0, 0);
+    run.AddSource(source);
+    world->Validate();
+    run.SetWorld(world);
+    EXPECT_TRUE(warnings.empty());
+    run.Initialize();
+  }
+
+  auto ExpectWarning(std::initializer_list<std::string_view> fields) const
+    -> void {
+    auto const matches = [&](std::string const &message) -> bool {
+      return std::ranges::all_of(
+        fields, [&](auto field) -> bool { return message.contains(field); });
+    };
+    EXPECT_EQ(std::ranges::count_if(warnings, matches), 1)
+      << ::testing::PrintToString(fields) << " in "
+      << ::testing::PrintToString(warnings);
+  }
+
+  std::vector<std::string> warnings;
+
+private:
+  SingleWorker const worker;
+};
 } // namespace
+
+// Each pair is isolated from the others. All cells contain the same Air.
+TEST_F(GGEMSOverlapWarnings, OrdersEachFamilyPairIndependently) {
+  std::array<std::uint16_t, 1> const labels{10U};
+  test::GGEMSVoxelizedTestFixture const files{
+    {1U, 1U, 1U}, "2 8 4", labels, "10 10 Air\n"};
+  for (bool ordered : {false, true}) {
+    SCOPED_TRACE(ordered);
+    warnings.clear();
+    auto world = std::make_shared<geometry::GGEMSWorld>(World());
+    // Give each pair its own priority sources, even when reusing one grid.
+    auto const pair = [&](auto lower, auto higher) -> void {
+      world->AddVolume(lower);
+      if (ordered) {
+        higher.SetPriorityOver(lower);
+      }
+      world->AddVolume(higher);
+    };
+    pair(Box({-60, 0, 0}), Box({-53, 0, 0}));
+    pair(Box({-20, 0, 0}), SlabMesh(std::array{-18.0}, 2, 0));
+    auto grid = files.Import("Patient");
+    geometry::GGEMSTubs gantry{"Gantry"};
+    gantry.SetRadii(10_mm, 6_mm)
+      .SetLength(12_mm)
+      .SetMaterial(materials::builtins::BuildBuiltInMaterial("Aluminum"));
+    // The grid's largest radius is sqrt(17) mm, entirely in the bore.
+    pair(grid.SetPosition(Position({20, 0, 0})),
+         gantry.SetPosition(Position({20, 0, 0})));
+    pair(SlabMesh(std::array{60.0}, 3, 0), SlabMesh(std::array{62.0}, 3, 0));
+    // Only the rotated long axis reaches the slab.
+    grid.SetPosition(Position({-60, 30, 0})).SetRotation(0_deg, 0_deg, 90_deg);
+    auto slab = SlabMesh(std::array{-57.0}, 2, 0);
+    pair(slab.SetPosition(Position({0, 30, 0})), grid);
+    grid.SetPosition(Position({-20, 30, 0})).SetRotation(0_deg, 0_deg, 0_deg);
+    pair(grid, grid);
+    // Same names as the bore case, but now the grid cuts the tube wall.
+    pair(grid.SetPosition(Position({27, 30, 0})),
+         gantry.SetPosition(Position({20, 30, 0})));
+
+    GGEMSRun run;
+    Initialize(run, world);
+    if (ordered) {
+      EXPECT_TRUE(warnings.empty());
+      continue;
+    }
+    ASSERT_EQ(warnings.size(), 7U);
+    for (auto const &message : warnings) {
+      EXPECT_TRUE(message.contains("Bounding boxes overlap"));
+      EXPECT_TRUE(message.contains("set_priority_over"));
+      EXPECT_TRUE(message.contains("ambiguous"));
+    }
+    ExpectWarning({"ID 1", "ID 2", "Box", "penetration"});
+    ExpectWarning({"ID 3", "ID 4", "Box", "mesh"});
+    ExpectWarning({"ID 5", "ID 6", "Patient", "Gantry", "grid", "Tubs",
+                   "Possible overlap"});
+    ExpectWarning({"ID 7", "ID 8", "mesh"});
+    ExpectWarning({"ID 9", "ID 10", "mesh", "grid"});
+    ExpectWarning({"ID 11", "ID 12", "grid"});
+    ExpectWarning({"ID 13", "ID 14", "Patient", "Gantry"});
+  }
+}
+
+TEST_F(GGEMSOverlapWarnings, RejectsProfileEscapeBeforePublishingRefresh) {
+  auto world = std::make_shared<geometry::GGEMSWorld>(World());
+  geometry::GGEMSPolyhedra prism;
+  std::array const z{PositionCoordinate{-1'000'000'000LL},
+                     PositionCoordinate{1'000'000'000LL}};
+  std::array const inner{0_mm, 0_mm};
+  std::array const outer{4_mm, 4_mm};
+  prism.SetSideCount(4U)
+    .SetStartAngle(11.25_deg)
+    .SetZProfile(z, inner, outer)
+    .SetMaterial(materials::builtins::BuildBuiltInMaterial("Water"));
+  // Both edits intersect the small box. Only a published edit may warn.
+  auto marker = Box({98, 0, 0});
+  marker.SetSize(2_mm, 2_mm, 2_mm);
+  world->AddVolume(marker).AttachLiveVolume(prism);
+  GGEMSRun run;
+  Initialize(run, world);
+  ASSERT_TRUE(warnings.empty());
+  run.Run();
+  auto const original = run.CaptureLastRun().geometry;
+  ASSERT_TRUE(original);
+  ASSERT_EQ(original->size(), 2U);
+
+  prism.SetPosition(Position({95, 0, 0}));
+  EXPECT_THROW(run.UpdateGeometry(), GGEMSRecoverable);
+  EXPECT_TRUE(warnings.empty());
+  ASSERT_NO_THROW(run.Run());
+  EXPECT_EQ(run.CaptureLastRun().geometry, original);
+
+  prism.SetPosition(Position({94, 0, 0}));
+  ASSERT_NO_THROW(run.UpdateGeometry());
+  ASSERT_EQ(warnings.size(), 1U);
+  ExpectWarning({"ID 1", "ID 2"});
+  ASSERT_NO_THROW(run.Run());
+  auto const recovered = run.CaptureLastRun().geometry;
+  ASSERT_TRUE(recovered);
+  ASSERT_EQ(recovered->size(), 2U);
+  EXPECT_DOUBLE_EQ(recovered->back().pose.position_pm[0], 94 * k_mm);
+  EXPECT_DOUBLE_EQ(original->back().pose.position_pm[0], 0.0);
+}
+
+TEST_F(GGEMSOverlapWarnings, FollowsPublishedRigidAndComponentEdits) {
+  auto world = std::make_shared<geometry::GGEMSWorld>(World());
+  auto cube = Box({});
+  cube.SetSize(8_mm, 8_mm, 8_mm);
+  world->AddVolume(cube);
+  cube.SetPosition(Position({9, 0, 0}));
+  auto slab = SlabMesh(std::array{-22.0}, 2, 0);
+  world->AttachLiveVolume(cube).AttachLiveVolume(slab);
+  // This ordered pair remains superimposed throughout every refresh.
+  auto const lower = Box({0, 30, 0});
+  auto higher = lower;
+  world->AddVolume(lower).AddVolume(higher.SetPriorityOver(lower));
+  GGEMSRun run;
+  Initialize(run, world);
+  EXPECT_TRUE(warnings.empty());
+  cube.SetPosition(Position({8, 0, 0}));
+  run.UpdateGeometry();
+  EXPECT_TRUE(warnings.empty());
+  cube.SetPosition(Position({7, 0, 0}));
+  run.UpdateGeometry();
+  ASSERT_EQ(warnings.size(), 1U);
+  ExpectWarning({"ID 1", "ID 2", "penetration"});
+  warnings.clear();
+  run.UpdateGeometry();
+  run.Run();
+  cube.SetPosition(Position({99, 0, 0}));
+  EXPECT_THROW(run.UpdateGeometry(), GGEMSRecoverable);
+  run.Run();
+  cube.SetPosition(Position({9, 0, 0}));
+  run.UpdateGeometry();
+  EXPECT_TRUE(warnings.empty());
+  cube.SetPosition(Position({7, 0, 0}));
+  run.UpdateGeometry();
+  ASSERT_EQ(warnings.size(), 1U);
+  ExpectWarning({"ID 1", "ID 2"});
+  warnings.clear();
+  cube.SetPosition(Position({9, 0, 0}));
+  run.UpdateGeometry();
+  EXPECT_TRUE(warnings.empty());
+  slab.SetComponentTranslation("leaf_0", Position({17, 0, 0}));
+  run.UpdateGeometry();
+  run.UpdateGeometry();
+  ASSERT_EQ(warnings.size(), 1U);
+  ExpectWarning({"ID 1", "ID 3", "mesh", "Possible overlap"});
+  warnings.clear();
+  slab.SetComponentTranslation("leaf_0", {});
+  run.UpdateGeometry();
+  EXPECT_TRUE(warnings.empty());
+}
+
+TEST_F(GGEMSOverlapWarnings, KeepsUnorderedBranchesVisible) {
+  auto world = std::make_shared<geometry::GGEMSWorld>(World());
+  auto const lower = Box({0, -30, 0});
+  world->AddVolume(lower);
+  geometry::GGEMSSphere sphere;
+  sphere.SetRadius(4_mm)
+    .SetMaterial(materials::builtins::BuildBuiltInMaterial("Water"))
+    .SetPosition(Position({-40, 0, 0}));
+  world->AddVolume(sphere);
+  world->AddVolume(sphere.SetPosition(Position({-33, 0, 0})));
+  // Two peers outranking a common lower volume still compete.
+  sphere.SetPosition(Position({40, 0, 0})).SetPriorityOver(lower);
+  auto peer = Box({46, 0, 0});
+  world->AddVolume(sphere).AddVolume(peer.SetPriorityOver(lower));
+  // The child's declaration cannot promote its mother.
+  auto child = Box({});
+  child.SetSize(2_mm, 2_mm, 2_mm).SetPriorityOver(lower);
+  auto mother = Box({0, -30, 0});
+  world->AddVolume(mother.AddVolume(child));
+  GGEMSRun run;
+  Initialize(run, world);
+  ASSERT_EQ(warnings.size(), 3U);
+  ExpectWarning({"ID 2", "ID 3", "Sphere", "penetration"});
+  ExpectWarning({"ID 4", "ID 5", "Sphere", "Box", "penetration"});
+  ExpectWarning({"ID 1", "ID 6", "Box"});
+}
+
+TEST_F(GGEMSOverlapWarnings, InheritsOrderAndGroupsRepeatedDefects) {
+  std::array<std::uint16_t, 1> const labels{10U};
+  test::GGEMSVoxelizedTestFixture const files{
+    {1U, 1U, 1U}, "32 32 8", labels, "10 10 Air\n"};
+  auto grid = files.Import("Patient");
+  auto world = std::make_shared<geometry::GGEMSWorld>(World());
+  auto bridge = Box({0, 40, 0});
+  world->AddVolume(grid).AddVolume(bridge.SetPriorityOver(grid));
+  geometry::GGEMSTubs gantry{"Gantry"};
+  gantry.SetRadii(14_mm, 7_mm)
+    .SetLength(8_mm)
+    .SetMaterial(materials::builtins::BuildBuiltInMaterial("Aluminum"))
+    .SetPriorityOver(bridge);
+  auto crystal = Box({10, 0, 0});
+  crystal.SetSize(2_mm, 6_mm, 2_mm);
+  auto invalid = gantry;
+  invalid.CircularRepeater(crystal, 12U, geometry::GGEMSRepeatAxis::Z);
+  EXPECT_THROW(world->AddVolume(invalid), GGEMSRecoverable);
+  ASSERT_EQ(world->GetVolumeCount(), 2U);
+  crystal.SetSize(2_mm, 4_mm, 2_mm);
+  gantry.CircularRepeater(crystal, 12U, geometry::GGEMSRepeatAxis::Z);
+  world->AddVolume(gantry);
+  EXPECT_TRUE(world->HasPriorityOver(4U, 1U));
+
+  // Two different child pairs have identical labels. Each is repeated
+  // in both blocks, so four physical overlaps produce just two messages.
+  auto block = Box({0, -40, 0});
+  block.SetSize(20_mm, 12_mm, 14_mm);
+  for (double x : {-5.0, 0.0, 5.0}) {
+    geometry::GGEMSBox sensor{"Sensor"};
+    sensor.SetSize(8_mm, 8_mm, 8_mm)
+      .SetPosition(Position({x, 0, 0}))
+      .SetMaterial(materials::builtins::BuildBuiltInMaterial("Water"));
+    block.AddVolume(sensor);
+  }
+  world->LinearRepeater(block, 2U, 22_mm, geometry::GGEMSRepeatAxis::X);
+  GGEMSRun run;
+  Initialize(run, world);
+  ASSERT_EQ(warnings.size(), 2U);
+  for (auto const &message : warnings) {
+    EXPECT_TRUE(message.contains("Sensor"));
+    EXPECT_TRUE(message.contains("2 pair"));
+  }
+}
+
+TEST_F(GGEMSOverlapWarnings, UsesSignedFacesBeforePaddingAndRejectsEscapes) {
+  std::array<std::uint16_t, 1> const labels{10U};
+  test::GGEMSVoxelizedTestFixture const files{
+    {1U, 1U, 1U}, "2 4 4", labels, "10 10 Air\n"};
+  auto world = std::make_shared<geometry::GGEMSWorld>(World());
+  // Both the 80 mm mesh translation and the 96 mm World face are
+  // representable in the existing FP32 mesh containment check.
+  world->SetSize(192_mm, 200_mm, 200_mm);
+  // The unrounded face is exactly at 34 mm. FP32 rounds the Box center up.
+  auto grid = files.Import();
+  grid.SetPosition(Position({35, 0, 0}));
+  world->AddVolume(Box({30, 0, 0})).AttachLiveVolume(grid);
+  // A positive-only profile leaves a gap to the box at its local origin.
+  geometry::GGEMSPolyhedra polygon;
+  std::array const z{PositionCoordinate{10'000'000'000LL},
+                     PositionCoordinate{12'000'000'000LL}};
+  std::array const inner{0_mm, 0_mm};
+  std::array const outer{4_mm, 4_mm};
+  polygon.SetSideCount(4)
+    .SetStartAngle(45_deg)
+    .SetZProfile(z, inner, outer)
+    .SetMaterial(materials::builtins::BuildBuiltInMaterial("Water"));
+  world->AddVolume(Box({})).AddVolume(polygon);
+  auto slab = SlabMesh(std::array{0.0}, 16, 0);
+  slab.SetPosition(Position({81, 0, 0}));
+  EXPECT_THROW(world->AddVolume(slab), GGEMSRecoverable);
+  ASSERT_EQ(world->GetVolumeCount(), 4U);
+  slab.SetPosition(Position({80, 0, 0}));
+  world->AddVolume(slab);
+  GGEMSRun run;
+  Initialize(run, world);
+  EXPECT_TRUE(warnings.empty());
+  grid.SetPosition(Position({34, 0, 0}));
+  run.UpdateGeometry();
+  ASSERT_EQ(warnings.size(), 1U);
+  ExpectWarning({"ID 1", "ID 2", "grid", "Possible overlap"});
+}
+
+TEST_F(GGEMSOverlapWarnings, DistinguishesUncertainCopiesAndIndependentArrays) {
+  auto world = std::make_shared<geometry::GGEMSWorld>(World());
+  // Negative samples alone cannot prove these diagonal cylinders disjoint.
+  geometry::GGEMSTubs tube{"Tube"};
+  tube.SetRadii(4500_um)
+    .SetLength(4_mm)
+    .SetPosition(Position({3, 4, 0}))
+    .SetMaterial(materials::builtins::BuildBuiltInMaterial("Water"));
+  world->CircularRepeater(tube, 2U, geometry::GGEMSRepeatAxis::Z);
+  auto const box = Box({0, 40, 0});
+  world->AddVolume(box);
+  for (auto index = 0U; index < 2U; ++index) {
+    world->LinearRepeater(box, 3U, 8_mm, geometry::GGEMSRepeatAxis::X);
+  }
+  GGEMSRun run;
+  Initialize(run, world);
+  ASSERT_EQ(warnings.size(), 4U);
+  ExpectWarning({"Tube", "Possible overlap", "repeater"});
+  ExpectWarning({"ID 3", "ID 5", "1 pair"});
+  ExpectWarning({"ID 3", "ID 8", "1 pair"});
+  ExpectWarning({"Box", "3 pairs"});
+}
+
+// Five independent placements yield ten distinct authored pairs.
+TEST_F(GGEMSOverlapWarnings, SummarizesGroupsBeyondTheDetailLimit) {
+  auto world = std::make_shared<geometry::GGEMSWorld>(World());
+  for (std::size_t index = 0U; index < 5U; ++index) {
+    world->AddVolume(Box({}));
+  }
+  GGEMSRun run;
+  Initialize(run, world);
+  ASSERT_EQ(warnings.size(), 9U);
+  EXPECT_EQ(std::ranges::count_if(warnings,
+                                  [](auto const &message) -> bool {
+                                    return message.contains(
+                                      "Bounding boxes overlap");
+                                  }),
+            8);
+  ExpectWarning({"2 additional", "groups"});
+}
 
 // Checks owner transitions across distinct occurrences and shared profiles.
 TEST_F(GGEMSNavigationDeviceTest,

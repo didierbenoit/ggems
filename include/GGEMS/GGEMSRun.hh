@@ -124,7 +124,10 @@ public:
    * Activity-driven sources require a time schedule.
    * The retained World supplies all placements and priority declarations
    * captured before this call, including those added after SetWorld().
-   *
+   * Geometry warnings group overlapping sibling bounds by authored pair
+   * when no priority orders the pair. These bounded checks leave scene
+   * verification to the caller. A warning grants no precedence. Navigation
+   * may miss a boundary or fail to resolve an owner.
    * \throws GGEMSRecoverable If already initialized, required runtime resources
    * are missing, or the World or source configuration is invalid.
    * \throws GGEMSInternal If an attached source is null.
@@ -141,8 +144,9 @@ public:
 
   /*!
    * \brief Validates current placements and uploads them between Runs.
-   * Refreshes the possible overlaps for the new poses while preserving
-   * the priority relations frozen at initialization.
+   * Pose and OBJ component changes refresh overlap warnings under the
+   * priorities frozen at initialization. Unchanged placements produce no
+   * repeat warnings. Validation failure preserves the previous geometry.
    * \throws GGEMSRecoverable If uninitialized, busy, or geometry is invalid.
    * \throws GGEMSFatal On device failure. A full update must succeed before
    * the next Run can execute.
