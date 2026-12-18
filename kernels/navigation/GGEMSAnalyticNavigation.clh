@@ -47,19 +47,26 @@
 
 /*!
  * \brief Locates the forward owner through the selected analytic predicate.
+ *
+ * The Intel CPU compiler can mispack float3 arguments when vectorizing
+ * out-of-line calls. Pass four explicit lanes for both location and boundary
+ * queries and use only xyz in the original FP32 arithmetic.
  * \param[in] volume Single volume or None.
  * \param[in] box_pose Immutable auxiliary buffer: a shared rigid pose for
  * nonspherical solids, followed by side and section arrays for Polyhedra.
  * Unused for Sphere and a World-only scene.
- * \param[in] position Global FP32 position in pm.
- * \param[in] direction Actual stored direction.
+ * \param[in] origin_pm FP32 xyz coordinates in pm with zero padding.
+ * \param[in] ray_direction Stored direction in xyz, zero in w.
  * \param[out] owner Packed VolumeID/MaterialID on success.
  * \return Resolved or unresolved; the caller has validated the World ray.
  */
 static inline uint
 GGEMS_AnalyticLocateVolume(__global GGEMSAnalyticVolumeRecord const *volume,
-                           __global void const *box_pose, float3 position,
-                           float3 direction, ulong *owner) {
+                           __global void const *box_pose, float4 origin_pm,
+                           float4 ray_direction, ulong *owner) {
+  float3 const position = origin_pm.xyz;
+  float3 const direction = ray_direction.xyz;
+
   if (volume->kind == GGEMS_ANALYTIC_BOX) {
     return GGEMS_BoxLocate(&volume->parameters.box,
                            (__global GGEMSBoxPoseRecord const *)box_pose,
@@ -124,8 +131,9 @@ GGEMS_AnalyticLocate(__global GGEMSWorldRecord const *world,
   uint const status = GGEMS_WorldValidateRay(world, position, direction);
 
   return status == GGEMS_NAVIGATION_RESOLVED
-           ? GGEMS_AnalyticLocateVolume(volume, box_pose, position, direction,
-                                        owner)
+           ? GGEMS_AnalyticLocateVolume(volume, box_pose,
+                                        (float4)(position, 0.0F),
+                                        (float4)(direction, 0.0F), owner)
            : status;
 }
 
@@ -141,8 +149,8 @@ GGEMS_AnalyticLocate(__global GGEMSWorldRecord const *world,
  * \param[in] box_pose Immutable auxiliary buffer: a shared rigid pose for
  * nonspherical solids, followed by side and section arrays for Polyhedra.
  * Unused for Sphere and a World-only scene.
- * \param[in] position Global FP32 anchor in pm.
- * \param[in] direction Actual stored direction.
+ * \param[in] origin_pm FP32 xyz coordinates in pm with zero padding.
+ * \param[in] ray_direction Stored direction in xyz, zero in w.
  * \param[in] current_owner Known physical departure VolumeID.
  * \param[in] last_event Previously accepted event while direction is unchanged.
  * \param[in,out] result Independent upper-bound witness on input, selected
@@ -152,8 +160,11 @@ GGEMS_AnalyticLocate(__global GGEMSWorldRecord const *world,
  */
 static inline uint GGEMS_AnalyticVolumeFindBoundary(
   __global GGEMSAnalyticVolumeRecord const *volume,
-  __global void const *box_pose, float3 position, float3 direction,
+  __global void const *box_pose, float4 origin_pm, float4 ray_direction,
   uint current_owner, uint last_event, GGEMSBoundaryWitness *result) {
+  float3 const position = origin_pm.xyz;
+  float3 const direction = ray_direction.xyz;
+
   if (volume->kind == GGEMS_ANALYTIC_NONE ||
       (current_owner == GGEMS_VOLUME_ID_WORLD &&
        last_event == GGEMS_NAVIGATION_EVENT_VOLUME_EXIT &&
@@ -237,14 +248,15 @@ GGEMS_AnalyticFindBoundary(__global GGEMSWorldRecord const *world,
 
   if (current_owner == GGEMS_VOLUME_ID_WORLD) {
     return GGEMS_AnalyticVolumeFindBoundary(
-      volume, box_pose, position, direction, current_owner, last_event, result);
+      volume, box_pose, (float4)(position, 0.0F), (float4)(direction, 0.0F),
+      current_owner, last_event, result);
   }
 
   GGEMSBoundaryWitness candidate = *result;
   candidate.parameter = INFINITY;
-  uint const candidate_status =
-    GGEMS_AnalyticVolumeFindBoundary(volume, box_pose, position, direction,
-                                     current_owner, last_event, &candidate);
+  uint const candidate_status = GGEMS_AnalyticVolumeFindBoundary(
+    volume, box_pose, (float4)(position, 0.0F), (float4)(direction, 0.0F),
+    current_owner, last_event, &candidate);
 
   if (candidate_status == GGEMS_NAVIGATION_RESOLVED &&
       candidate.parameter < result->parameter &&

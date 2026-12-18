@@ -535,32 +535,6 @@ TEST(GGEMSGeometryAttachments, PriorityRejectsDirectAndInheritedCycles) {
   }
 }
 
-TEST(GGEMSGeometryAttachments, PriorityBlocksTransportBeforeDeviceSetup) {
-  for (bool retained : {false, true}) {
-    auto world = MakeWorld();
-    auto lower = MakeShape<GGEMSBox>(4_mm);
-    auto higher = MakeShape<GGEMSBox>(1_mm);
-    world->AddVolume(*lower);
-    ggems::core::GGEMSRun run;
-    if (retained) {
-      run.SetWorld(world);
-    }
-    higher->SetPriorityOver(*lower);
-    world->AddVolume(*higher);
-    ASSERT_NO_THROW(world->Validate());
-    if (!retained) {
-      run.SetWorld(world);
-    }
-    // Missing random or OpenCL configuration must not mask this guard.
-    try {
-      run.Initialize();
-      FAIL() << "Hybrid transport requires device owner resolution.";
-    } catch (GGEMSRecoverable const &error) {
-      EXPECT_TRUE(std::string_view{error.what()}.contains("priorit"));
-    }
-  }
-}
-
 // Allows a surviving solid to be reused after its former parent expires.
 TEST(GGEMSGeometryAttachments, WeakRegistrationsPermitExpirationAndRootReuse) {
   GGEMSGeometryAttachments attachments;

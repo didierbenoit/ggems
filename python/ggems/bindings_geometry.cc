@@ -1326,7 +1326,7 @@ for terminal output. Return this volume for chaining.
 
 The World is an axis-aligned box centered on the global origin. It owns the
 physical volumes added with add_volume() and is attached to a run with
-GGEMSRun.set_world(), which retains the World and checks the completed scene.
+GGEMSRun.set_world(), which validates and retains the current World.
 Sizes are converted once to the integer picometer lattice; each full size
 must be an even number of picometers.
 
@@ -1357,8 +1357,9 @@ and meshes.
 Attach the lower target first. Configure the higher subtree while detached and
 call higher.set_priority_over(lower) before its first capture by add_volume()
 or either repeater, even on a detached mother. Finish the scene before
-initialization. A priority scene supports authoring and set_world() validation.
-Hybrid transport is pending, so run.initialize() rejects such a scene.
+initialization. Navigation follows the highest-priority physical owner in
+the overlap and skips hidden boundaries. On exit it resolves the owner
+ahead, including the current cell of an underlying grid.
 
 Configuration methods return the same object, so calls can be chained.
 
@@ -1379,6 +1380,14 @@ descendants take priority over the grid, including its air cells.
     block.add_volume(crystal)
     block.set_priority_over(xcat)
     world.circular_repeater(block, count=8, axis="Z")
+    run.set_world(world)
+
+For a hollow gantry with its repeated blocks already attached, the wall
+and its descendants take priority. The grid remains visible in the bore.
+
+    world.add_volume(xcat)
+    gantry.set_priority_over(xcat)
+    world.add_volume(gantry)
     run.set_world(world)
 
 In another configured World, declare each link before attaching its source.
@@ -1500,7 +1509,7 @@ Every copy inherits this relation. Daughters keep their own physical IDs,
 materials, and parents. Siblings or copies that outrank the same target
 still need their own ordering if they overlap. A child cannot promote its
 parent. Relations are transitive and must be acyclic. See GGEMSWorld for
-authoring examples. Hybrid transport is pending.
+authoring examples. Only the physical overlap affects navigation.
 
 Args:
     lower: Analytical volume, mesh, or grid in this World. A live target

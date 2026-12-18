@@ -48,7 +48,8 @@
 #include "GGEMSNavigationTestDevices.hh"
 #include "GGEMSOpenCLDeviceInventory.hh"
 #include "GGEMSVoxelizedTestFixture.hh"
-#include "GGEMS/geometry/GGEMSAnalyticVolumeRecord.hh"
+#include "GGEMS/geometry/GGEMSAnalyticOccurrenceRecord.hh"
+#include "GGEMS/geometry/GGEMSBox.hh"
 #include "GGEMS/geometry/GGEMSGeometryTypes.hh"
 #include "GGEMS/geometry/GGEMSWorld.hh"
 #include "GGEMS/geometry/GGEMSWorldRecord.hh"
@@ -97,6 +98,14 @@ __kernel void local_cursor_probe(
   output[0] = 0U;
   output[1] = status;
   output[2U + 9U * world->max_boundary_events] = sizeof(GGEMSVoxelCursor);
+#ifdef GGEMS_HAS_PRIORITIES
+  uint layout = 3U + 9U * world->max_boundary_events;
+  output[layout] = sizeof(GGEMSAnalyticOccurrenceRecord);
+  output[layout + 1U] = sizeof(GGEMSPriorityRecord);
+  output[layout + 2U] = sizeof(GGEMSParticleState);
+  __global GGEMSAnalyticOccurrenceRecord const *records = auxiliary;
+  output[layout + 3U] = records[0].sibling_bvh_offset;
+#endif
   if (status != GGEMS_NAVIGATION_RESOLVED) { return; }
   particle.current_volume_id = (uint)(owner >> 32U);
   particle.material_id = (uint)owner;
@@ -137,6 +146,21 @@ __kernel void local_cursor_probe(
     return;
   }
   for (uint index = 0U; index < world->max_boundary_events; ++index) {
+#ifdef GGEMS_HAS_PRIORITIES
+    if (index == 1U) {
+      // Reconcile after turning on the material plane, before the next query.
+      output[layout + 4U] = cursor.entry_id;
+      particle.direction_x = -1.0F;
+      event = GGEMS_NAVIGATION_EVENT_NONE;
+      status = GGEMS_SceneLocate(world, analytic, auxiliary, voxel, labels,
+        palette, (float3)(particle.position_x_pm, 0.0F, 0.0F),
+        (float3)(-1.0F, 0.0F, 0.0F), &owner, &cursor);
+      if (status != GGEMS_NAVIGATION_RESOLVED) { return; }
+      particle.current_volume_id = (uint)(owner >> 32U);
+      particle.material_id = (uint)owner;
+      output[layout + 5U] = particle.material_id;
+    }
+#endif
     uint offset = 2U + 9U * index;
     status = GGEMS_TransportToNextBoundary(world, analytic, auxiliary, voxel,
       labels, palette, &particle, &event, &faces, &previous, &cursor);
@@ -178,28 +202,36 @@ auto RunCursorProbe(geometry::GGEMSWorld const &world,
   auto &context = test::GetSelectedOpenCLContext();
   auto const *grid = world.GetVoxelizedVolume(0U);
   std::vector<materials::GGEMSMaterial> media{world.GetMaterial()};
+  for (std::size_t index = 1U; index < world.GetVolumeCount(); ++index) {
+    media.push_back(*world.GetVolumeMaterial(index));
+  }
+  auto const palette_begin = media.size();
   auto const palette = grid->GetMaterials();
   media.insert(media.end(), palette.begin(), palette.end());
   materials::GGEMSEMMaterialPackage const package{media};
-  auto const voxel =
-    world.BuildVoxelizedDeviceData(package.GetMaterialIds().subspan(1U));
+  auto const ids = package.GetMaterialIds();
+  auto const voxel = world.BuildVoxelizedDeviceData(ids.subspan(palette_begin));
+  auto const analytic =
+    world.BuildAnalyticDeviceRecords(ids.subspan(1U, palette_begin - 1U));
   auto const record = world.BuildRecord();
   auto const auxiliary = world.BuildAnalyticAuxiliaryBuffer();
   auto world_buffer = Upload(context, std::span{&record, 1U});
   auto voxel_buffer = Upload(context, std::span{voxel.records});
-  auto analytic_buffer =
-    Upload(context, std::span<geometry::GGEMSAnalyticVolumeRecord const>{});
+  auto analytic_buffer = Upload(context, std::span{analytic});
   auto auxiliary_buffer = Upload(context, std::span{auxiliary});
   auto labels_buffer = Upload(context, std::span{voxel.material_labels});
   auto palette_buffer = Upload(context, std::span{voxel.material_ids});
   auto ray_buffer = Upload(context, std::span<float const>{ray});
   std::vector<std::uint32_t> result(
-    3U + (9U * static_cast<std::size_t>(record.max_boundary_events)), 0U);
+    3U + (9U * static_cast<std::size_t>(record.max_boundary_events)) +
+      (world.HasPriorities() ? 6U : 0U),
+    0U);
   auto result_buffer = Upload(context, std::span<std::uint32_t const>{result});
   auto const &program = test::GetAnalyticTraceProgram(
     std::string{ProbeSource()},
-    std::format(
-      "-I{}", std::filesystem::path{GGEMS_TEST_KERNEL_ROOT}.generic_string()));
+    std::format("-I{}{}",
+                std::filesystem::path{GGEMS_TEST_KERNEL_ROOT}.generic_string(),
+                world.HasPriorities() ? " -DGGEMS_HAS_PRIORITIES=1" : ""));
   ocl::GGEMSOpenCLKernel kernel{
     context, cl::Kernel(program, "local_cursor_probe"), "local_cursor_probe"};
   kernel.SetArgSVMPointer(0U, world_buffer.GetData());
@@ -441,4 +473,54 @@ TEST_F(GGEMSVoxelizedLocalCursor,
   RecordProperty("single_x_events", single_x);
   RecordProperty("single_y_events", single_y);
   RecordProperty("air_intervals", air_intervals);
+}
+
+// A straight +X visit first sees the material plane at -2 mm and caches
+// box 2 ahead. Reversing there must enter box 3 behind the starting point.
+TEST_F(GGEMSVoxelizedLocalCursor, HybridTurnReplacesCachedEntry) {
+  std::array<std::uint16_t, 8> const labels{10, 10, 20, 20, 20, 20, 20, 20};
+  test::GGEMSVoxelizedTestFixture const files{
+    {8U, 1U, 1U}, "1 4 4", labels, "10 10 Water\n20 20 Air\n"};
+  auto grid = files.Import();
+  auto world = World();
+  world.AddVolume(grid);
+  auto add = [&](std::int64_t x, std::int64_t y) -> void {
+    geometry::GGEMSBox box;
+    box.SetSize(0.5_mm, 1_mm, 1_mm)
+      .SetMaterial(materials::builtins::BuildBuiltInMaterial("Aluminum"))
+      .SetPosition(geometry::MakePositionPM(x, y, 0))
+      .SetPriorityOver(grid);
+    world.AddVolume(box);
+  };
+  add(1'250'000'000LL, 0);
+  add(-3'250'000'000LL, 0);
+  // Five analytical siblings force the mixed BVH2 path with a leading grid.
+  for (auto y : {5LL, 10LL, 15LL}) {
+    add(0, y * 1'000'000'000LL);
+  }
+  auto const result = RunCursorProbe(world, {-2.5e9F, 0, 0, 1, 0, 0});
+  ASSERT_EQ(result[1], 0U);
+  ASSERT_EQ(result[0], 5U);
+  auto const layout = std::span{result}.last(7U);
+  EXPECT_EQ(layout[0], 88U);
+  EXPECT_EQ(layout[1], sizeof(geometry::GGEMSAnalyticOccurrenceRecord));
+  EXPECT_EQ(layout[2], sizeof(geometry::GGEMSPriorityRecord));
+  EXPECT_EQ(layout[3], sizeof(particles::GGEMSParticleState));
+  EXPECT_NE(layout[4], 0U);
+  EXPECT_EQ(layout[5], 2U);
+  EXPECT_EQ(layout[6], 2U);
+  constexpr std::array expected_x{-2.0, -3.0, -3.5, -4.0, -50.0};
+  constexpr std::array events{4U, 2U, 3U, 3U, 1U};
+  constexpr std::array owners{1U, 3U, 1U, 0U, 0xFFFFFFFFU};
+  constexpr std::array materials{3U, 1U, 2U, 0U, 0xFFFFFFFFU};
+  for (std::size_t index = 0; index < expected_x.size(); ++index) {
+    SCOPED_TRACE(index);
+    auto const offset = 2U + (9U * index);
+    EXPECT_EQ(result[offset], 0U);
+    EXPECT_EQ(result[offset + 1U], events[index]);
+    EXPECT_EQ(result[offset + 3U], owners[index]);
+    EXPECT_EQ(result[offset + 4U], materials[index]);
+    EXPECT_NEAR(std::bit_cast<float>(result[offset + 5U]),
+                expected_x[index] * 1.0e9, world.GetNavigationTolerancePM());
+  }
 }

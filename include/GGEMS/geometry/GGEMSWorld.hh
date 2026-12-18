@@ -125,7 +125,7 @@ struct GGEMSVoxelizedSceneData {
  * must precede capture of the higher volume. The lower source must identify
  * one placement per applicable recipe copy at admission. Copies preserve
  * compiled relations independently of the original authoring handles.
- * Hybrid execution remains unavailable until device ownership is implemented.
+ * OpenCL resolves whole-subtree priority at birth and visible boundaries.
  * BuildAnalyticDeviceRecords() compiles the occurrences into tagged device
  * records with shared variable profile data. The World packs the device-visible
  * GGEMSWorldRecord and offers Contains() for static validation of authored
@@ -432,8 +432,8 @@ public:
    * \return This World after successful host attachment.
    * \throws GGEMSRecoverable If the parent is not World or admission fails.
    * \note Existing analytical admission remains active. The posed voxel outer
-   * box must fit the closed World bounds. Voxel overlap checks remain deferred;
-   * this operation does not admit device execution.
+   * box must fit the closed World bounds. The host does not certify grid
+   * overlaps. Competing grid owners need explicit or transitive priority.
    */
   auto AttachVolume(GGEMSVoxelizedVolume const &volume,
                     std::uint32_t parent_volume_id = 0U) -> GGEMSWorld &;
@@ -770,7 +770,7 @@ public:
     -> std::vector<GGEMSVoxelizedVolumeRecord>;
 
   /*!
-   * \brief Packs poses, shared Polyhedra profiles, and immutable mesh assets.
+   * \brief Packs poses, shared profiles, mesh assets and hybrid priority lists.
    * \param[in] mesh_material_ids Dense MaterialIDs in mesh occurrence order.
    * \return Descriptor-prefixed bytes for multiple or imported occurrences.
    * A single analytical shape uses its pose-then-profile format. World-only
@@ -1159,6 +1159,12 @@ private:
     /*! \brief Prepared mesh placements in family order. */
     std::vector<MeshPlacement> mesh_placements;
 
+    /*! \brief One placement reference per occurrence in a hybrid scene. */
+    std::vector<GGEMSPriorityRecord> priority_records;
+
+    /*! \brief Shared target lists appended after all fixed geometry assets. */
+    std::vector<std::uint32_t> priority_targets;
+
     /*! \brief Total auxiliary allocation size in bytes. */
     std::size_t byte_count{0};
   };
@@ -1184,13 +1190,14 @@ private:
    * \param[in] index Existing voxelized physical occurrence index.
    * \param[in] label_offset Element offset in the compact label field.
    * \param[in] palette_offset Element offset in the scene MaterialID palettes.
+   * \param[out] bounds Optional occurrence receiving padded global grid bounds.
    * \return Scalar grid record retaining its global physical VolumeID.
    * \throws GGEMSRecoverable If a dimension exceeds its device domain or a
    * cell is unresolved under the existing FP32 profile.
    */
-  [[nodiscard]] auto
-  BuildVoxelizedVolumeRecord(std::size_t index, std::uint64_t label_offset,
-                             std::uint32_t palette_offset) const
+  [[nodiscard]] auto BuildVoxelizedVolumeRecord(
+    std::size_t index, std::uint64_t label_offset, std::uint32_t palette_offset,
+    GGEMSAnalyticOccurrenceRecord *bounds = nullptr) const
     -> GGEMSVoxelizedVolumeRecord;
 
   /*!
@@ -1207,6 +1214,15 @@ private:
    * \param[in,out] layout Existing global occurrence references and byte count.
    */
   auto AppendPolyhedraProfiles(AuxiliaryLayout &layout) const -> void;
+
+  /*!
+   * \brief Compiles the admitted graph into shared target lists.
+   * \param[in,out] layout Planned physical records and packed byte count.
+   * \param[in] prepare_bounds Prune disjoint placements for publication.
+   * \throws core::GGEMSRecoverable If packed offsets exceed the device domain.
+   */
+  auto AppendPriorityProfiles(AuxiliaryLayout &layout,
+                              bool prepare_bounds) const -> void;
 
   /*!
    * \brief Counts a conservative straight-ray boundary-event bound.

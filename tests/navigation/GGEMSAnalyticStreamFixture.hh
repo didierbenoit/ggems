@@ -253,9 +253,11 @@ struct StreamResult {
   bool unchanged_rng{false};
 };
 
-/*! \brief Launches a production worker for one configured birth.
+/*! \brief Launches one birth by default or a traced batch in one work-group.
  *
- * The optional trace argument is set only for the instrumented program.
+ * A nonempty batch assigns one trace per primary and enables that many
+ * workers. The observer still captures only the first primary. The returned
+ * trace describes that same primary in either mode.
  */
 inline auto
 RunStream(ocl::GGEMSOpenCLContext &context, cl::Program const &program,
@@ -264,7 +266,8 @@ RunStream(ocl::GGEMSOpenCLContext &context, cl::Program const &program,
           sources::GGEMSSourceRecord const &source,
           geometry::GGEMSBoxPoseRecord const *pose = nullptr,
           bool capture_trace = true, std::span<std::byte const> auxiliary = {},
-          geometry::GGEMSVoxelizedSceneData const &voxelized = {})
+          geometry::GGEMSVoxelizedSceneData const &voxelized = {},
+          std::span<std::array<std::int64_t, k_trace_values>> batch = {})
   -> StreamResult {
   auto buffer = [&context](auto const &value) -> ocl::GGEMSOpenCLSVMBuffer {
     auto result = context.CreateSVMBuffer(units::Bytes{sizeof(value)});
@@ -272,7 +275,12 @@ RunStream(ocl::GGEMSOpenCLContext &context, cl::Program const &program,
     return result;
   };
 
-  constexpr std::uint32_t workers{1};
+  if (batch.size() > 64U || (!batch.empty() && !capture_trace)) {
+    throw std::invalid_argument(
+      "A trace batch requires one instrumented work-group.");
+  }
+  auto const workers =
+    batch.empty() ? 1U : static_cast<std::uint32_t>(batch.size());
   auto rng =
     context.CreateSVMBuffer(units::Bytes{random.GetStateSize() * workers});
   std::vector<std::byte> rng_before(random.GetStateSize() * workers);
@@ -283,7 +291,7 @@ RunStream(ocl::GGEMSOpenCLContext &context, cl::Program const &program,
   auto source_buffer = buffer(sources::BuildSourceDeviceRecord(source));
   auto ranges = buffer(sources::GGEMSSourceRunRange{
     .projection_primary_begin = 0ULL,
-    .primary_count = 1U,
+    .primary_count = workers,
   });
   auto populations = buffer(sources::GGEMSSourcePopulationRecord{});
   auto emissions = buffer(sources::GGEMSSourceEmissionRecord{});
@@ -311,10 +319,12 @@ RunStream(ocl::GGEMSOpenCLContext &context, cl::Program const &program,
   } else {
     ocl::WriteSVMFromHost(volume_buffer, volumes);
   }
-  std::array<std::int64_t, k_trace_values> trace{};
-  auto trace_buffer =
-    context.CreateSVMBuffer(units::Bytes{sizeof(std::int64_t) * trace.size()});
-  ocl::WriteSVMFromHost(trace_buffer, std::span<std::int64_t const>{trace});
+  StreamResult result;
+  if (batch.empty()) {
+    batch = std::span{&result.trace, 1U};
+  }
+  auto trace_buffer = context.CreateSVMBuffer(units::Bytes{batch.size_bytes()});
+  ocl::FillSVMFromHost(trace_buffer, workers * k_trace_values, std::int64_t{0});
   std::optional<ocl::GGEMSOpenCLSVMBuffer> pose_buffer;
   if (!auxiliary.empty()) {
     pose_buffer.emplace(
@@ -332,7 +342,7 @@ RunStream(ocl::GGEMSOpenCLContext &context, cl::Program const &program,
   kernel.SetArgSVMPointer(2U, source_buffer.GetData());
   kernel.SetArgSVMPointer(3U, ranges.GetData());
   kernel.SetArg(4U, cl_uint{1});
-  kernel.SetArg(5U, cl_uint{1U});
+  kernel.SetArg(5U, cl_uint{workers});
   kernel.SetArg(6U, cl_ulong{0});
   kernel.SetArg(7U, cl_ulong{0});
   kernel.SetArgSVMPointer(8U, capture_buffer.GetData());
@@ -375,8 +385,8 @@ RunStream(ocl::GGEMSOpenCLContext &context, cl::Program const &program,
   }
   kernel.Run({64U}, {64U});
 
-  StreamResult result;
-  ocl::ReadSVMToHost(trace_buffer, std::span{result.trace});
+  ocl::ReadSVMToHost(trace_buffer, batch);
+  result.trace = batch.front();
   result.counts =
     ocl::ReadSVMToHost<transport::GGEMSTransportCounters>(counters_buffer);
   ocl::ReadSVMToHost(observations, std::span{result.records});

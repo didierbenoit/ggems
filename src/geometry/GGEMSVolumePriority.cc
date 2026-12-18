@@ -33,6 +33,9 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
+#include <map>
+#include <ranges>
 #include <memory>
 #include <span>
 #include <unordered_map>
@@ -40,6 +43,7 @@
 #include <vector>
 
 #include "GGEMS/GGEMSException.hh"
+#include "GGEMS/geometry/GGEMSAnalyticOccurrenceRecord.hh"
 
 namespace {
 
@@ -117,12 +121,13 @@ auto ResolveTarget(Placements const &matches, std::uint32_t parent)
 // =============================================================================
 
 /*!
- * \brief Rejects direct and inherited cycles by topological elimination.
+ * \brief Orders the graph by topological elimination.
  * \param[in] graph Directed adjacency over subtree entry and exit vertices.
+ * \return Vertices with each source before all its destinations.
  * \throws ggems::core::GGEMSRecoverable If any cycle survives.
  */
-auto RequireAcyclic(std::vector<std::vector<std::size_t>> const &graph)
-  -> void {
+auto PriorityOrder(std::vector<std::vector<std::size_t>> const &graph)
+  -> std::vector<std::size_t> {
   std::vector<std::size_t> incoming(graph.size());
 
   for (auto const &edges : graph) {
@@ -151,6 +156,116 @@ auto RequireAcyclic(std::vector<std::vector<std::size_t>> const &graph)
     throw ggems::core::GGEMSRecoverable(
       "Geometry priorities contain a cycle, possibly through a descendant.");
   }
+
+  return ready;
+}
+
+// =============================================================================
+// =============================================================================
+
+/*!
+ * \brief Gives each target subtree a key, refined at nested declarations.
+ * \param[in] graph Directed graph of the admitted physical placements.
+ * \param[in] occurrences Parent links in parent-before-child order.
+ * \param[out] records Keys for the nearest targeted ancestor, including self.
+ */
+auto AssignTargetGroups(
+  std::vector<std::vector<std::size_t>> const &graph,
+  std::span<ggems::geometry::GGEMSAnalyticOccurrenceRecord const> occurrences,
+  std::span<ggems::geometry::GGEMSPriorityRecord> records) -> void {
+  // Only an explicit declaration goes from an odd exit to an even entry.
+  for (std::size_t exit = 1U; exit < graph.size(); exit += 2U) {
+    for (auto target : graph[exit]) {
+      if (target % 2U == 0U) {
+        records[target / 2U].target_id =
+          static_cast<std::uint32_t>((target / 2U) + 1U);
+      }
+    }
+  }
+
+  for (std::size_t index = 0U; index < records.size(); ++index) {
+    auto const parent = occurrences[index].parent_volume_id;
+
+    if (parent != 0U && records[index].target_id == 0U) {
+      records[index].target_id = records[parent - 1U].target_id;
+    }
+  }
+}
+
+/*! \brief Interned target sets with their shared absolute byte offsets. */
+using Profiles = std::map<std::vector<std::uint32_t>, std::uint32_t>;
+
+/*!
+ * \brief Combines reachable target keys in reverse topological order.
+ * \param[in,out] profiles Canonical lists, keyed independently of pose.
+ * \param[in] reachable Previously computed successor profiles.
+ * \param[in] edges All outgoing arcs of this vertex.
+ * \param[in] key Nonzero only at the entry of a declared target.
+ * \return Shared canonical list, or null when no target is reachable.
+ */
+auto ReachableTargets(Profiles &profiles,
+                      std::span<Profiles::value_type *const> reachable,
+                      std::span<std::size_t const> edges, std::uint32_t key)
+  -> Profiles::value_type * {
+  Profiles::value_type *first = nullptr;
+  std::vector<std::uint32_t> targets;
+
+  if (key != 0U) {
+    targets.push_back(key);
+  }
+
+  for (auto next : edges) {
+    auto *profile = reachable[next];
+    if (profile == nullptr || profile == first) {
+      continue;
+    }
+
+    if (first == nullptr) {
+      first = profile;
+    } else {
+      targets.append_range(profile->first);
+    }
+  }
+
+  // Entire repeated assemblies usually reuse one list without a merge.
+  if (targets.empty()) {
+    return first;
+  }
+
+  if (first != nullptr) {
+    targets.append_range(first->first);
+  }
+
+  std::ranges::sort(targets);
+  auto const duplicates = std::ranges::unique(targets);
+  targets.erase(duplicates.begin(), duplicates.end());
+
+  return &*profiles.try_emplace(std::move(targets), 0U).first;
+}
+
+/*!
+ * \brief Retains a published list unless every lower support is disjoint.
+ * \param[in] occurrences Padded global support bounds, in FP32 pm.
+ * \param[in] index Physical index of the potential winner.
+ * \param[in] targets Complete transitive list of lower subtree keys.
+ * \return True when some lower branch can compete at this pose.
+ */
+auto MayMaskTarget(
+  std::span<ggems::geometry::GGEMSAnalyticOccurrenceRecord const> occurrences,
+  std::size_t index, std::span<std::uint32_t const> targets) -> bool {
+  auto const &higher = occurrences[index];
+
+  return std::ranges::any_of(targets, [&](auto id) -> bool {
+    auto const &lower = occurrences[id - 1U];
+    for (std::size_t axis = 0U; axis < 3U; ++axis) {
+      if (higher.minimum_pm[axis] > lower.maximum_pm[axis] ||
+          lower.minimum_pm[axis] > higher.maximum_pm[axis]) {
+        return false;
+      }
+    }
+
+    return true;
+  });
 }
 
 } // namespace
@@ -275,13 +390,69 @@ auto GGEMSWorld::CompilePriorities(std::span<Occurrence const> existing)
       auto const lower =
         ResolveTarget(placements.at(target), volume.parent_volume_id);
       auto const entry = 2U * static_cast<std::size_t>(lower - 1U);
+
       if (!std::ranges::contains(edges, entry)) {
         edges.push_back(entry);
       }
     }
   }
 
-  RequireAcyclic(priorities_);
+  static_cast<void>(PriorityOrder(priorities_));
+}
+
+// -----------------------------------------------------------------------------
+
+auto GGEMSWorld::AppendPriorityProfiles(AuxiliaryLayout &layout,
+                                        bool prepare_bounds) const -> void {
+  auto &records = layout.priority_records;
+  records.resize(volumes_.size());
+  AssignTargetGroups(priorities_, layout.occurrences, records);
+
+  // The key of every targeted entry propagates to all preceding vertices.
+  // This includes nested targets whose key differs from that of the mother.
+  // A placement wins over exactly the groups reachable from its exit.
+  Profiles profiles;
+  std::vector<Profiles::value_type *> reachable(priorities_.size());
+  auto const order = PriorityOrder(priorities_);
+
+  for (auto vertex : std::views::reverse(order)) {
+    auto const index = vertex / 2U;
+    auto const group = records[index].target_id;
+    auto const key = vertex % 2U == 0U && group == index + 1U ? group : 0U;
+    reachable[vertex] =
+      ReachableTargets(profiles, reachable, priorities_[vertex], key);
+  }
+
+  for (std::size_t index = 0U; index < records.size(); ++index) {
+    auto *profile = reachable[(2U * index) + 1U];
+
+    if (profile == nullptr) {
+      continue;
+    }
+
+    auto &[targets, offset] = *profile;
+
+    if (offset == 0U) {
+      auto constexpr limit = std::numeric_limits<std::uint32_t>::max();
+      auto const bytes = std::span{targets}.size_bytes();
+
+      if (bytes > limit - layout.byte_count) {
+        throw core::GGEMSRecoverable(
+          "Priority lists exceed the 32-bit auxiliary byte-offset domain.");
+      }
+
+      offset = static_cast<std::uint32_t>(layout.byte_count);
+      layout.priority_targets.append_range(targets);
+      layout.byte_count += bytes;
+    }
+
+    auto &record = records[index];
+    record.list_offset = offset;
+
+    if (prepare_bounds && MayMaskTarget(layout.occurrences, index, targets)) {
+      record.active_count = static_cast<std::uint32_t>(targets.size());
+    }
+  }
 }
 
 // -----------------------------------------------------------------------------

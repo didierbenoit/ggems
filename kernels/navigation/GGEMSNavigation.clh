@@ -94,6 +94,21 @@ typedef struct GGEMSVoxelCursor {
 
   /*! \brief Current X-fastest index in the shared compact label field. */
   ulong label_index;
+
+#ifdef GGEMS_HAS_PRIORITIES
+  /*! \brief Next competing entry on this visit, or World when absent. */
+  uint entry_id;
+
+  /*! \brief Material of a certified non-grid entry, resolved later for grids.
+   */
+  uint entry_material;
+
+  /*! \brief Incident faces of the competing physical support. */
+  uint entry_faces;
+
+  /*! \brief Global crossing coordinate on the dominant ray axis, in pm. */
+  float entry_plane_pm;
+#endif
 } GGEMSVoxelCursor;
 
 /*!

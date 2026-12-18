@@ -2,6 +2,7 @@
 cl
 -cl-std=CL2.0
 -DGGEMS_RANDOM_ENGINE=GGEMS_RANDOM_ENGINE_PHILOX
+-DGGEMS_HAS_PRIORITIES
 -I.
 -I../tests/kernels
 -Igeometry

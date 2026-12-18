@@ -40,10 +40,19 @@ try:
     world.set_size(1200, 1200, 2200, "mm")
     world.set_material("Air")
 
+    # --------------------------------------------------------------------------
+    xcat = ggems.geometry.GGEMSVoxelizedVolume(
+        "XCAT Phantom", "validation/tmp/xcat.mhd", "validation/tmp/xcat_materials.txt"
+    )
+    xcat.set_position(0.0, 0.0, 0.0, "mm")
+    xcat.set_rotation(0.0, 0.0, 0.0, "deg")
+
+    # --------------------------------------------------------------------------
     gantry = ggems.geometry.GGEMSTubs("PET Gantry")
     gantry.set_radii(350.0, 328.0, "mm")
     gantry.set_length(300.0, "mm")
     gantry.set_material("Air")
+    # gantry.set_priority_over(xcat)
 
     block = ggems.geometry.GGEMSBox("PET Block")
     block.set_size(20, 34, 290, "mm")
@@ -64,14 +73,7 @@ try:
     gantry.circular_repeater(block, count=56, axis="Z")
 
     # --------------------------------------------------------------------------
-    # xcat = ggems.geometry.GGEMSVoxelizedVolume(
-    #    "XCAT Phantom", "validation/tmp/xcat.mhd", "validation/tmp/xcat_materials.txt"
-    # )
-    # xcat.set_position(0.0, 0.0, 0.0, "mm")
-    # xcat.set_rotation(0.0, 0.0, 0.0, "deg")
-
-    # --------------------------------------------------------------------------
-    # world.add_volume(xcat)
+    world.add_volume(xcat)
     world.add_volume(gantry)
 
     # --------------------------------------------------------------------------

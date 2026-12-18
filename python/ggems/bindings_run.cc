@@ -55,12 +55,16 @@ void BindRun(py::module_ &module) {
     .def("initialize", &ggems::core::GGEMSRun::Initialize,
          R"doc(Initialize the completed scene and freeze its structure.
 
-Worlds with declared priorities are rejected until hybrid transport is
-available, including declarations captured after set_world().
+The retained World supplies all placements and priority declarations
+captured before this call, including those added after set_world().
 )doc")
 
     .def("update_geometry", &ggems::core::GGEMSRun::UpdateGeometry,
-         "Validate and upload the attached poses between runs.")
+         R"doc(Validate and upload the attached poses between runs.
+
+Refresh possible overlaps at the new poses. The priority declarations
+remain fixed, even for volumes that were disjoint at initialization.
+)doc")
 
     .def("set_random", &ggems::core::GGEMSRun::SetRandom, py::arg("random"))
 
@@ -72,8 +76,8 @@ available, including declarations captured after set_world().
     .def("set_world", &ggems::core::GGEMSRun::SetWorld, py::arg("world"),
          R"doc(Validate and retain this World, including any priority relations.
 
-Finish authoring before initialize(). Priority scenes currently support
-host validation only.
+Finish authoring before initialize(). Each higher volume must carry its
+priority declaration before it is added or repeated.
 )doc")
 
     .def(

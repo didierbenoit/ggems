@@ -122,11 +122,11 @@ public:
    * Population mode and energy become immutable after successful
    * initialization; counts and poses may still change between runs.
    * Activity-driven sources require a time schedule.
-   * Geometry priorities are host-only until hybrid navigation is available.
-   * Initialize checks the retained World before any device preparation.
+   * The retained World supplies all placements and priority declarations
+   * captured before this call, including those added after SetWorld().
    *
    * \throws GGEMSRecoverable If already initialized, required runtime resources
-   * are missing, the World has priorities, or source configuration is invalid.
+   * are missing, or the World or source configuration is invalid.
    * \throws GGEMSInternal If an attached source is null.
    * \throws GGEMSFatal If an OpenCL resource operation fails.
    */
@@ -141,6 +141,8 @@ public:
 
   /*!
    * \brief Validates current placements and uploads them between Runs.
+   * Refreshes the possible overlaps for the new poses while preserving
+   * the priority relations frozen at initialization.
    * \throws GGEMSRecoverable If uninitialized, busy, or geometry is invalid.
    * \throws GGEMSFatal On device failure. A full update must succeed before
    * the next Run can execute.

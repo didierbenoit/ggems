@@ -213,6 +213,9 @@ GGEMS_SourceSamplePositionFromUniforms(__global GGEMSSourceRecord const *source,
 /*!
  * \brief Samples a binary32 global birth position.
  *
+ * Explicit padding keeps the sampled coordinates together across vectorized
+ * branches on Intel CPUs. Only xyz enters the particle and direction law.
+ *
  * A point consumes no random numbers. Every other geometry consumes one
  * GGEMS_RndmUniform4 call, including components unused by the selected
  * geometry. See GGEMS_SourceSamplePositionFromUniforms for the shared
@@ -222,20 +225,21 @@ GGEMS_SourceSamplePositionFromUniforms(__global GGEMSSourceRecord const *source,
  * \param[in,out] random_states Global RNG-state array; the selected element is
  * exclusively owned.
  * \param[in] worker_id Valid RNG-state buffer index for this worker.
- * \return Global position in binary32 picometers.
+ * \return Global xyz position in binary32 picometers with zero padding.
  */
-static inline float3
+static inline float4
 GGEMS_SourceSamplePosition(__global GGEMSSourceRecord const *source,
                            __global GGEMSRandomState *random_states,
                            uint worker_id) {
   if (source->emission_geometry_type == GGEMS_EMISSION_GEOMETRY_TYPE_POINT) {
-    return (float3)(source->position_x_pm, source->position_y_pm,
-                    source->position_z_pm);
+    return (float4)(source->position_x_pm, source->position_y_pm,
+                    source->position_z_pm, 0.0F);
   }
 
   float4 const random_values = GGEMS_RndmUniform4(random_states, worker_id);
 
-  return GGEMS_SourceSamplePositionFromUniforms(source, random_values);
+  return (float4)(GGEMS_SourceSamplePositionFromUniforms(source, random_values),
+                  0.0F);
 }
 
 // =============================================================================
@@ -418,11 +422,11 @@ static inline void GGEMS_SourceInitializePrimary(
   __private GGEMSParticleState *particle) {
   ulong const sampled_time_ps = source->time_start_ps;
 
-  float3 const sampled_position =
+  float4 const sampled_position =
     GGEMS_SourceSamplePosition(source, random_states, worker_id);
 
   float3 const sampled_direction = GGEMS_SourceSampleDirection(
-    source, sampled_position, random_states, worker_id);
+    source, sampled_position.xyz, random_states, worker_id);
 
   ulong const sampled_energy_micro_eV = GGEMS_EnergyDistributionSample(
     source->energy_micro_eV, energy_distribution, energy_values_micro_eV,
@@ -505,11 +509,11 @@ static inline void GGEMS_SourceInitializeActivityDrivenPrimary(
     source->time_start_ps, source->time_stop_ps, population->scaled_decay,
     time_raw_word);
 
-  float3 const sampled_position =
+  float4 const sampled_position =
     GGEMS_SourceSamplePosition(source, random_states, worker_id);
 
   float3 const sampled_direction = GGEMS_SourceSampleDirection(
-    source, sampled_position, random_states, worker_id);
+    source, sampled_position.xyz, random_states, worker_id);
 
   ulong const sampled_energy_micro_eV = GGEMS_EnergyDistributionSample(
     emission->mono_energy_micro_eV, energy_distribution, energy_values_micro_eV,

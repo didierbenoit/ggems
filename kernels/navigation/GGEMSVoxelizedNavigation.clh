@@ -67,6 +67,8 @@ GGEMS_VoxelizedMaterial(__global GGEMSVoxelizedVolumeRecord const *volume,
  * \param[in] direction Actual stored direction for the shared rigid transform.
  * \param[out] owner Packed VolumeID/MaterialID, or World outside this grid.
  * \param[out] cursor Local ray, current cell/index, and cached stepping data.
+ * Hybrid arbitration may pass null to classify just the support before
+ * choosing the single palette to decode.
  * \return Resolved, or unresolved for unrepresentable local arithmetic.
  */
 static inline uint GGEMS_VoxelizedLocate(
@@ -80,7 +82,14 @@ static inline uint GGEMS_VoxelizedLocate(
                     &local_direction);
 
   *owner = ((ulong)GGEMS_VOLUME_ID_WORLD << 32U) | GGEMS_MATERIAL_ID_WORLD;
+#ifdef GGEMS_HAS_PRIORITIES
+  if (cursor != 0) {
+    cursor->record_index = GGEMS_VOXEL_CURSOR_INVALID;
+    cursor->entry_id = GGEMS_VOXEL_CURSOR_INVALID;
+  }
+#else
   cursor->record_index = GGEMS_VOXEL_CURSOR_INVALID;
+#endif
 
   float coordinates[3] = {local_position.x, local_position.y, local_position.z};
 
@@ -140,6 +149,13 @@ static inline uint GGEMS_VoxelizedLocate(
       return GGEMS_NAVIGATION_RESOLVED;
     }
   }
+
+#ifdef GGEMS_HAS_PRIORITIES
+  if (cursor == 0) {
+    *owner = (ulong)volume->volume_id << 32U;
+    return GGEMS_NAVIGATION_RESOLVED;
+  }
+#endif
 
   for (uint axis = 0U; axis < 3U; ++axis) {
     float coordinate = (coordinates[axis] + half_extent[axis]) / spacing[axis];
@@ -268,6 +284,9 @@ GGEMS_VoxelizedFindEntry(__global GGEMSVoxelizedVolumeRecord const *volume,
  * \param[in] material_labels Compact label field.
  * \param[in] material_palette Dense scene palettes.
  * \param[in,out] cursor Local departure state, proposed arrival on success.
+ * \param[in,out] result Material change or outer exit. In a priority scene
+ * the caller supplies the nearest competing entry as an upper bound.
+ * Stop before decoding a masked cell, even inside a uniform material run.
  * \param[out] result Material-change or outer-exit witness.
  * \return Resolved, or unresolved for invalid/nonprogressing plane arithmetic.
  */
@@ -324,6 +343,11 @@ static inline uint GGEMS_VoxelizedFindBoundary(
   uint exits = 0U;
 
   for (;;) {
+#ifdef GGEMS_HAS_PRIORITIES
+    if (parameter - result->parameter > band) {
+      return GGEMS_NAVIGATION_RESOLVED;
+    }
+#endif
     faces = 0U;
 
     for (uint axis = 0U; axis < 3U; ++axis) {
@@ -348,6 +372,13 @@ static inline uint GGEMS_VoxelizedFindBoundary(
     if (exits != 0U) {
       break;
     }
+
+#ifdef GGEMS_HAS_PRIORITIES
+    // A coincident outer exit above retains its departure witness.
+    if (result->parameter - parameter <= band) {
+      return GGEMS_NAVIGATION_RESOLVED;
+    }
+#endif
 
     for (uint axis = 0U; axis < 3U; ++axis) {
       if ((faces & (1U << (2U * axis))) != 0U) {

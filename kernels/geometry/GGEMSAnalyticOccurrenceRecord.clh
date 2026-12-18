@@ -42,7 +42,7 @@
 
 /*!
  * \brief Stores hierarchy links, family references, and World-space
- * bounds for analytical and mesh placements.
+ * bounds for analytical, mesh and hybrid grid placements.
  *
  * Multi-occurrence, voxelized, and mesh scene auxiliary buffers begin with
  * occurrence_count descriptors. Physical VolumeID is the descriptor index
@@ -73,10 +73,10 @@ typedef struct GGEMSAnalyticOccurrenceRecord {
   /*! \brief Selects the geometry family used for this physical occurrence. */
   uint family;
 
-  /*! \brief Inclusive non-grid lower corner in global FP32 pm. */
+  /*! \brief Inclusive support lower corner in global FP32 pm. */
   float minimum_pm[3];
 
-  /*! \brief Inclusive non-grid upper corner in global FP32 pm. */
+  /*! \brief Inclusive support upper corner in global FP32 pm. */
   float maximum_pm[3];
 
   /*!
@@ -85,6 +85,88 @@ typedef struct GGEMSAnalyticOccurrenceRecord {
    */
   uint sibling_bvh_offset;
 } GGEMSAnalyticOccurrenceRecord;
+
+#ifdef GGEMS_HAS_PRIORITIES
+
+/*!
+ * \brief Selects a shared priority list for one physical placement.
+ *
+ * In hybrid scenes a parallel array of these records immediately follows
+ * the occurrence descriptors. The immutable lists contain sorted target
+ * group IDs. Placement-specific pruning changes only the active count.
+ */
+typedef struct GGEMSPriorityRecord {
+  /*! \brief Nearest targeted ancestor's VolumeID, including self, or zero. */
+  uint target_id;
+
+  /*! \brief Absolute auxiliary byte offset of the list, zero if absent. */
+  uint list_offset;
+
+  /*! \brief List length in uint32 entries, zero if all targets are disjoint. */
+  uint active_count;
+} GGEMSPriorityRecord;
+
+/*!
+ * \brief Compares two inclusive World-space bounds for possible competition.
+ * \param[in] occurrences Global physical descriptors in VolumeID order.
+ * \param[in] a First physical VolumeID, starting at one.
+ * \param[in] b Second physical VolumeID, starting at one.
+ * \return Nonzero unless a separating axis excludes common support.
+ */
+static inline int GGEMS_OccurrenceBoundsOverlap(
+  __global GGEMSAnalyticOccurrenceRecord const *occurrences, uint a, uint b) {
+  __global GGEMSAnalyticOccurrenceRecord const *left = &occurrences[a - 1U];
+  __global GGEMSAnalyticOccurrenceRecord const *right = &occurrences[b - 1U];
+
+  return !any(vload3(0, left->minimum_pm) > vload3(0, right->maximum_pm)) &&
+         !any(vload3(0, right->minimum_pm) > vload3(0, left->maximum_pm));
+}
+
+/*!
+ * \brief Tests the published relation between two competing placements.
+ * \param[in] occurrences Global base of the hybrid auxiliary buffer.
+ * \param[in] count Number of physical descriptors before the priority table.
+ * \param[in] higher One-based physical ID of the proposed winner.
+ * \param[in] lower One-based physical ID of the competitor.
+ * \return Nonzero for a priority active in this placement snapshot.
+ */
+static inline int
+GGEMS_HasPriority(__global GGEMSAnalyticOccurrenceRecord const *occurrences,
+                  uint count, uint higher, uint lower) {
+  __global GGEMSPriorityRecord const *records =
+    (__global GGEMSPriorityRecord const *)(occurrences + count);
+
+  __global GGEMSPriorityRecord const *profile = &records[higher - 1U];
+  uint const target = records[lower - 1U].target_id;
+
+  if (target == 0U || profile->active_count == 0U) {
+    return 0;
+  }
+
+  __global uint const *targets =
+    (__global uint const *)((__global uchar const *)occurrences +
+                            profile->list_offset);
+
+  uint first = 0U;
+  uint end = profile->active_count;
+  while (first < end) {
+    uint const middle = first + ((end - first) / 2U);
+    uint const id = targets[middle];
+    if (id == target) {
+      return 1;
+    }
+
+    if (id < target) {
+      first = middle + 1U;
+    } else {
+      end = middle;
+    }
+  }
+
+  return 0;
+}
+
+#endif
 
 /*! \brief Bounds a partition of analytical and mesh siblings. */
 typedef struct GGEMSAnalyticBVHNode {

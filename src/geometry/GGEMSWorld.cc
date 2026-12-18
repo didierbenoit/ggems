@@ -1839,8 +1839,14 @@ auto GGEMSWorld::ValidateBatchCapacity(std::uint32_t parent_volume_id,
     bytes += SiblingBVHBytes(count);
   }
 
+  bool hybrid = HasPriorities();
+
   auto const plan = [&](auto const &self, detail::GGEMSVolumeRecipe const &item,
                         std::uint64_t multiplicity) -> void {
+    if (!hybrid && item.child->priority.targets) {
+      hybrid = true;
+    }
+
     multiplicity *= item.count;
     std::visit(
       [&](auto const &shape) -> void {
@@ -1861,6 +1867,11 @@ auto GGEMSWorld::ValidateBatchCapacity(std::uint32_t parent_volume_id,
   };
 
   plan(plan, recipe, 1U);
+
+  if (hybrid && bytes + (total * sizeof(GGEMSPriorityRecord)) > limit) {
+    throw core::GGEMSRecoverable(
+      "Expanded priority descriptors exceed the 32-bit byte-offset domain.");
+  }
 }
 
 // -----------------------------------------------------------------------------
@@ -2747,6 +2758,10 @@ auto GGEMSWorld::BuildAuxiliaryLayout(bool prepare_bounds) const
     layout.byte_count = volumes_.size() * sizeof(GGEMSAnalyticOccurrenceRecord);
   }
 
+  if (HasPriorities()) {
+    layout.byte_count += volumes_.size() * sizeof(GGEMSPriorityRecord);
+  }
+
   layout.occurrences.reserve(volumes_.size());
   layout.profile_offsets.resize(volumes_.size());
   std::uint32_t analytic_index = 0U;
@@ -2784,6 +2799,11 @@ auto GGEMSWorld::BuildAuxiliaryLayout(bool prepare_bounds) const
     } else if (GetVoxelizedVolume(index) != nullptr) {
       occurrence.family = GGEMSOccurrenceFamily::Voxelized;
       occurrence.record_index = voxelized_index++;
+
+      if (prepare_bounds && HasPriorities()) {
+        static_cast<void>(
+          BuildVoxelizedVolumeRecord(index, 0U, 0U, &occurrence));
+      }
     } else {
       occurrence.record_index = analytic_index++;
 
@@ -2831,6 +2851,10 @@ auto GGEMSWorld::BuildAuxiliaryLayout(bool prepare_bounds) const
   if (layout.byte_count > std::numeric_limits<std::uint32_t>::max()) {
     throw core::GGEMSRecoverable(
       "Analytical auxiliary data exceeds the 32-bit byte-offset domain.");
+  }
+
+  if (HasPriorities()) {
+    AppendPriorityProfiles(layout, prepare_bounds);
   }
 
   return layout;
@@ -2948,10 +2972,9 @@ auto GGEMSWorld::BuildAnalyticDeviceRecords(
 
 // -----------------------------------------------------------------------------
 
-auto GGEMSWorld::BuildVoxelizedVolumeRecord(std::size_t index,
-                                            std::uint64_t label_offset,
-                                            std::uint32_t palette_offset) const
-  -> GGEMSVoxelizedVolumeRecord {
+auto GGEMSWorld::BuildVoxelizedVolumeRecord(
+  std::size_t index, std::uint64_t label_offset, std::uint32_t palette_offset,
+  GGEMSAnalyticOccurrenceRecord *bounds) const -> GGEMSVoxelizedVolumeRecord {
   auto const &volume = *GetVoxelizedVolume(index);
   auto const &dimensions = volume.GetDimensions();
 
@@ -3013,13 +3036,25 @@ auto GGEMSWorld::BuildVoxelizedVolumeRecord(std::size_t index,
 
   for (std::size_t axis = 0U; axis < half.size(); ++axis) {
     scale.envelope_pm[axis] = std::abs(center[axis]);
+
     for (std::size_t column = 0U; column < half.size(); ++column) {
       scale.envelope_pm[axis] += std::abs(rows[axis][column]) * half[column];
     }
+
+    if (bounds != nullptr) {
+      auto const radius = scale.envelope_pm[axis] - std::abs(center[axis]);
+      scale.minimum_pm[axis] = center[axis] - radius;
+      scale.maximum_pm[axis] = center[axis] + radius;
+      scale.band_projection[axis] = std::abs(rows[axis][0]) +
+                                    std::abs(rows[axis][1]) +
+                                    std::abs(rows[axis][2]);
+    }
   }
 
-  record.tolerance_pm =
-    RequiredTolerancePM(scale, WorldSpacingPM(half_extent_pm_));
+  auto const world_spacing = WorldSpacingPM(half_extent_pm_);
+  record.tolerance_pm = bounds != nullptr
+                          ? SetOccurrenceBounds(*bounds, scale, world_spacing)
+                          : RequiredTolerancePM(scale, world_spacing);
 
   RequireFeatureBands(scale, record.tolerance_pm);
 
@@ -3112,6 +3147,16 @@ auto GGEMSWorld::BuildAnalyticAuxiliaryBuffer(
   std::memcpy(data.data(), layout.occurrences.data(),
               layout.occurrences.size() *
                 sizeof(GGEMSAnalyticOccurrenceRecord));
+
+  if (HasPriorities()) {
+    auto const records = std::as_bytes(std::span{layout.priority_records});
+    auto const targets = std::as_bytes(std::span{layout.priority_targets});
+    auto const offset =
+      layout.occurrences.size() * sizeof(GGEMSAnalyticOccurrenceRecord);
+    auto const buffer = std::span{data};
+    std::ranges::copy(records, buffer.subspan(offset, records.size()).begin());
+    std::ranges::copy(targets, buffer.last(targets.size()).begin());
+  }
 
   for (std::size_t index = 0U; index < volumes_.size(); ++index) {
     if (layout.occurrences[index].sibling_bvh_offset != 0U) {

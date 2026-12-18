@@ -151,7 +151,8 @@ public:
    * resolve to one placement, or one sibling per copy of the same captured
    * recipe. World admission rejects ambiguous targets and cycles.
    *
-   * Finish authoring before initialization. Hybrid transport is pending.
+   * Finish authoring before initialization. Navigation resolves competing
+   * physical owners in their common support and skips hidden boundaries.
    * \tparam Self Concrete analytical volume, mesh or voxelized grid.
    * \param[in,out] self Detached source whose priority is being configured.
    * \param[in] lower Source identifying the lower placement at admission.

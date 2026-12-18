@@ -31,6 +31,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <format>
 #include <memory>
 #include <span>
 #include <string>
@@ -42,6 +43,9 @@
 #include "GGEMSOpenCLDeviceInventory.hh"
 
 #include "GGEMS/GGEMSException.hh"
+#include "GGEMS/geometry/GGEMSBox.hh"
+#include "GGEMS/geometry/GGEMSGeometryTypes.hh"
+#include "GGEMS/geometry/GGEMSTubs.hh"
 #include "GGEMS/geometry/GGEMSWorld.hh"
 #include "GGEMS/materials/builtins/GGEMSBuiltInMaterials.hh"
 #include "GGEMS/observer/GGEMSObserverRecord.hh"
@@ -58,6 +62,7 @@
 #include "GGEMS/transport/GGEMSTransportWorkload.hh"
 #include "GGEMS/units/GGEMSLengthUnits.hh"
 
+#include "GGEMSAnalyticStreamFixture.hh"
 #include "GGEMSNavigationTestDevices.hh"
 #include "GGEMSFP32TestOracle.hh"
 #include "GGEMSWorldTestOracle.hh"
@@ -512,6 +517,124 @@ TEST_F(GGEMSNavigationDeviceTest,
       EXPECT_EQ(terminal.source_local_primary_id, 0U);
       EXPECT_EQ(terminal.global_primary_id, index);
       EXPECT_EQ(terminal.energy_micro_eV, records[index].energy_micro_eV);
+    }
+  }
+}
+
+// =============================================================================
+// =============================================================================
+
+// Repeated claims through a hollow gantry with one daughter exercise both
+// the private birth state and the ray passed to the hierarchy. A successful
+// escape count alone does not establish that the correct ray was followed.
+TEST_F(GGEMSNavigationDeviceTest, RepeatedClaimsPreserveGantryRays) {
+  constexpr std::uint32_t k_workers{64U};
+  constexpr std::uint32_t k_histories{512U};
+  World world = MakeVacuumWorld(1200_mm, 1200_mm, 2200_mm);
+  ggems::geometry::GGEMSBox block{"Block"};
+  block.SetSize(20_mm, 34_mm, 290_mm)
+    .SetPosition(ggems::geometry::MakePositionPM(338'500'000'000LL, 0, 0))
+    .SetMaterial(world.GetMaterial());
+  ggems::geometry::GGEMSTubs gantry{"Gantry"};
+  gantry.SetRadii(350_mm, 328_mm)
+    .SetLength(300_mm)
+    .SetMaterial(world.GetMaterial())
+    .AddVolume(block);
+  world.AddVolume(gantry);
+  world.Validate();
+  auto const volumes = world.BuildAnalyticDeviceRecords(std::array{0U, 0U});
+
+  ggems::core::sources::GGEMSSource source{};
+  source.SetAnalytic()
+    .SetEmittedParticleType(ParticleType::Aionino)
+    .SetEnergyMicroElectronVolt(1'000'000'000ULL)
+    .SetPositionPicoMeter(0, 0, 0)
+    .SetIsotropicAngularDistribution();
+  auto const snapshot =
+    ggems::core::sources::BuildSourceConfigurationSnapshot(source);
+  auto config = MakeConfig({source.BuildRecord()});
+  config.total_primary_count = k_histories;
+  config.source_ranges.front().primary_count = k_histories;
+  config.observer_config.capture_first_primary_count_per_source = k_histories;
+
+  ggems::core::random::GGEMSRandom random{};
+  random.SetEngine("philox").SetSeed(7'777'777ULL);
+  TransportWorkload workload{ggems::test::GetSelectedOpenCLContext(),
+                             std::filesystem::path{GGEMS_TEST_KERNEL_ROOT},
+                             random,
+                             k_workers,
+                             *snapshot,
+                             0ULL,
+                             0U,
+                             2U * k_histories,
+                             0U,
+                             &world,
+                             volumes};
+  workload.ValidateRunConfig(config);
+  auto const report = workload.Run(config);
+  EXPECT_EQ(report.counters.consumed_primary_count, k_histories);
+  EXPECT_EQ(report.counters.completed_history_count, k_histories);
+  EXPECT_EQ(report.counters.escaped_world_count, k_histories);
+  EXPECT_EQ(report.counters.outside_world_count, 0U);
+  EXPECT_EQ(report.counters.unresolved_geometry_count, 0U);
+  EXPECT_EQ(report.counters.overflow_count, 0U);
+  EXPECT_EQ(report.counters.created_secondary_count, 0U);
+  EXPECT_EQ(report.observer_counters.overflow_count, 0U);
+  ASSERT_EQ(report.observer_records.size(), 2U * k_histories);
+
+  auto const bounds = world.BuildRecord();
+  std::size_t birth_count{0U};
+  for (auto const &birth : report.observer_records) {
+    if (birth.record_kind != ggems::core::observer::ToKernelObserverRecordKind(
+                               ObserverRecordKind::Source)) {
+      continue;
+    }
+    SCOPED_TRACE(birth.global_primary_id);
+    ++birth_count;
+    ASSERT_EQ(birth.position_valid, 1U);
+    ASSERT_EQ(birth.position_x_pm, 0);
+    ASSERT_EQ(birth.position_y_pm, 0);
+    ASSERT_EQ(birth.position_z_pm, 0);
+    auto const terminal = FindTerminalRecord(report, birth.global_primary_id);
+    ASSERT_EQ(terminal.position_valid, 1U);
+    auto const ray = ggems::test::WorldReference(
+      bounds, {}, {birth.direction_x, birth.direction_y, birth.direction_z});
+    ASSERT_EQ(ray.status, 0U);
+    // Intermediate crossings round the FP32 anchor before the final flight.
+    ASSERT_NEAR(static_cast<double>(terminal.position_x_pm),
+                ray.point.at(0).value, bounds.tolerance_pm);
+    ASSERT_NEAR(static_cast<double>(terminal.position_y_pm),
+                ray.point.at(1).value, bounds.tolerance_pm);
+    ASSERT_NEAR(static_cast<double>(terminal.position_z_pm),
+                ray.point.at(2).value, bounds.tolerance_pm);
+  }
+  EXPECT_EQ(birth_count, k_histories);
+
+  // The straight World endpoint is also correct if a worker silently skips
+  // the block. Check the physical IDs on a full group of identical +X rays.
+  namespace test = ggems::test;
+  auto &context = test::GetSelectedOpenCLContext();
+  std::filesystem::path const root{GGEMS_TEST_KERNEL_ROOT};
+  auto const &production =
+    ggems::ocl::GGEMSOpenCL::GetInstance().GetOrCreateProgram(
+      context, root / "transport", "particle_stream_transport",
+      std::format("-I{} {} -DGGEMS_ENABLE_TRANSPORT_OBSERVER=1",
+                  root.generic_string(), random.GetKernelBuildDefinition()));
+  auto const &program = test::GetAnalyticTraceProgram(
+    test::InstrumentStream(root), production.GetBuildOptions());
+  std::vector<std::array<std::int64_t, test::k_trace_values>> traces(k_workers);
+  auto const axis =
+    test::RunStream(context, program, random, bounds, std::span{volumes},
+                    MakeSource({0, 0, 0}, {1.0, 0.0, 0.0}), nullptr, true,
+                    world.BuildAnalyticAuxiliaryBuffer(), {}, traces);
+  ASSERT_EQ(axis.counts.escaped_world_count, k_workers);
+  constexpr std::array<std::int64_t, 5> k_owners{1, 2, 1, 0, 0xFFFF'FFFFLL};
+  for (auto const &trace : traces) {
+    ASSERT_EQ(trace.front(), static_cast<std::int64_t>(k_owners.size()));
+    std::size_t offset{2U};
+    for (auto const owner : k_owners) {
+      ASSERT_EQ(trace.at(offset), owner);
+      offset += test::k_trace_stride;
     }
   }
 }

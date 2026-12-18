@@ -34,6 +34,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <format>
 #include <fstream>
@@ -568,6 +569,21 @@ auto CheckFixture(ocl::GGEMSOpenCLContext &context, cl::Program const &program,
   EXPECT_FLOAT_EQ(terminal.direction_y, source.axis_z_y);
   EXPECT_FLOAT_EQ(terminal.direction_z, source.axis_z_z);
 }
+
+// Both initialization and the per-Run workload planner read this setting.
+struct SingleWorker {
+  SingleWorker() : previous(ocl::GGEMSOpenCL::GetInstance().GetWorkerCount()) {
+    ocl::GGEMSOpenCL::GetInstance().SetWorkerCount(1U);
+  }
+  ~SingleWorker() { ocl::GGEMSOpenCL::GetInstance().SetWorkerCount(previous); }
+
+  SingleWorker(SingleWorker const &) = delete;
+  SingleWorker(SingleWorker &&) = delete;
+  auto operator=(SingleWorker const &) -> SingleWorker & = delete;
+  auto operator=(SingleWorker &&) -> SingleWorker & = delete;
+
+  std::uint32_t previous;
+};
 } // namespace
 
 // Checks owner transitions across distinct occurrences and shared profiles.
@@ -1157,6 +1173,7 @@ TEST_F(GGEMSNavigationDeviceTest, CapturesOnlySuccessfulPublishedGeometry) {
 // Each committed endpoint therefore rounds to a different known Y for a miss
 // and a crossing. The second parallel ray always crosses the other slab.
 TEST_F(GGEMSNavigationDeviceTest, ExplicitRefreshPublishesBetweenRuns) {
+  SingleWorker const worker;
   constexpr std::int64_t first_y = 1LL << 35;
   constexpr std::int64_t spacing_y = 1LL << 34;
   for (auto const &[with_mesh, indexed] :
@@ -1282,5 +1299,116 @@ TEST_F(GGEMSNavigationDeviceTest, ExplicitRefreshPublishesBetweenRuns) {
     }
     EXPECT_THROW(world->SetSize(64_mm, 160_mm, 100_mm), GGEMSRecoverable);
     EXPECT_EQ(world->GetVolumeCount(), indexed ? 5U : 2U);
+  }
+}
+
+// At Y = 2^35 pm a 24 mm flight through a uniform grid advances Y by
+// one FP32 spacing (4096 pm). The higher box splits that flight into
+// three 8 mm moves, each rounding to zero Y displacement.
+TEST_F(GGEMSNavigationDeviceTest, HybridRefreshPublishesBetweenRuns) {
+  SingleWorker const worker;
+  constexpr std::int64_t y = 1LL << 35;
+  constexpr std::int64_t mm = (1_mm).value;
+  std::array<std::uint16_t, 2> const labels{10U, 10U};
+  test::GGEMSVoxelizedTestFixture const files{
+    {2U, 1U, 1U}, "12 12 12", labels, "10 10 Water\n"};
+
+  for (bool retained : {false, true}) {
+    SCOPED_TRACE(retained);
+    auto world = std::make_shared<geometry::GGEMSWorld>(World());
+    world->SetSize(32_mm, 160_mm, 100_mm);
+    auto grid = files.Import();
+    grid.SetPosition(geometry::MakePositionPM(0, y, 0));
+    world->AttachLiveVolume(grid);
+    GGEMSRun run;
+    if (retained) {
+      run.SetWorld(world);
+    }
+    auto box = Box({}, "Aluminum");
+    auto const place = [&](std::int64_t z) -> void {
+      box.SetPosition(geometry::MakePositionPM(0, y, z));
+    };
+    place(retained ? 20 * mm : 0);
+    box.SetPriorityOver(grid);
+    world->AttachLiveVolume(box);
+    if (!retained) {
+      run.SetWorld(world);
+    }
+
+    auto source = std::make_shared<sources::GGEMSSource>();
+    source->SetAnalytic()
+      .SetPrimaryCount(1U)
+      .SetEmittedParticleType(particles::GGEMSParticleType::Aionino)
+      .SetPositionPicoMeter(-14 * mm, y, 0)
+      .SetDirection(1, 0x1p-23, 0);
+    auto random = std::make_shared<random::GGEMSRandom>();
+    random->SetEngine("philox").SetSeed(31U);
+    run.SetRandom(random);
+    run.AddSource(source);
+    if (!retained) {
+      ASSERT_NO_THROW(run.Initialize());
+      ASSERT_NO_THROW(run.Run());
+      EXPECT_TRUE(run.CaptureLastRun().observer_records.empty());
+      continue;
+    }
+
+    auto observer = std::make_shared<observer::GGEMSTransportObserver>();
+    observer->Enable().SetRecordCapacity(2U).CaptureFirstPrimaries(1U);
+    run.SetObserver(observer);
+    ASSERT_NO_THROW(run.Initialize());
+    auto const bytes = world->BuildAnalyticAuxiliaryBuffer().size();
+    auto const check_layout = [&](bool overlap) -> void {
+      auto const data = world->BuildAnalyticAuxiliaryBuffer();
+      ASSERT_EQ(data.size(), bytes);
+      constexpr auto offset =
+        2U * sizeof(geometry::GGEMSAnalyticOccurrenceRecord);
+      EXPECT_EQ(sizeof(geometry::GGEMSPriorityRecord), 12U);
+      EXPECT_EQ(alignof(geometry::GGEMSPriorityRecord), 4U);
+      std::array<geometry::GGEMSPriorityRecord, 2> records{};
+      ASSERT_GE(data.size(), offset + sizeof(records));
+      std::memcpy(records.data(), std::span{data}.subspan(offset).data(),
+                  sizeof(records));
+      EXPECT_EQ(records[0].target_id, 1U);
+      ASSERT_EQ(records[1].list_offset, bytes - sizeof(std::uint32_t));
+      EXPECT_EQ(records[1].active_count, overlap ? 1U : 0U);
+      std::uint32_t target{};
+      std::memcpy(&target, std::span{data}.last(sizeof(target)).data(),
+                  sizeof(target));
+      EXPECT_EQ(target, 1U);
+    };
+    auto const observe = [&](std::uint32_t id, bool overlap) -> void {
+      ASSERT_NO_THROW(run.Run());
+      auto const &records = observer->GetRecords();
+      ASSERT_EQ(records.size(), 2U);
+      auto const &terminal = records.back();
+      EXPECT_EQ(terminal.run_id, id);
+      EXPECT_EQ(terminal.status,
+                particles::ToKernelParticleStatus(
+                  particles::GGEMSParticleStatus::EscapedWorld));
+      EXPECT_EQ(terminal.position_y_pm, y + (overlap ? 0 : 4096));
+      EXPECT_LE(
+        std::abs(static_cast<double>(terminal.position_x_pm) - (16 * k_mm)),
+        8 * world->GetNavigationTolerancePM());
+    };
+
+    check_layout(false);
+    observe(0U, false);
+    auto const original = run.CaptureLastRun();
+    place(0);
+    observe(1U, false);
+    ASSERT_NO_THROW(run.UpdateGeometry());
+    check_layout(true);
+    observe(2U, true);
+    ASSERT_TRUE(original.geometry);
+    ASSERT_EQ(original.geometry->size(), 2U);
+    EXPECT_DOUBLE_EQ(original.geometry->back().pose.position_pm[2], 20 * k_mm);
+    place(60 * mm);
+    EXPECT_THROW(run.UpdateGeometry(), GGEMSRecoverable);
+    observe(3U, true);
+    place(20 * mm);
+    ASSERT_NO_THROW(run.UpdateGeometry());
+    check_layout(false);
+    observe(4U, false);
+    EXPECT_THROW(world->AddVolume(Box({})), GGEMSRecoverable);
   }
 }
