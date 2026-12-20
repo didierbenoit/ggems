@@ -89,14 +89,18 @@ TEST(GGEMSRotatedBox, ActiveFixedAxisXYZOrder) {
 TEST(GGEMSRotatedBox, ThirtyFortyFiveNegativeAndRadians) {
   auto const thirty = ggems::geometry::BuildRotationXYZ(0_deg, 0_deg, 30_deg);
   // Noncardinal rotations evaluate the canonical picoradian angle.
-  EXPECT_NEAR(thirty.axis_x.x, std::cos(ToRadians(30_deg)), 2.0e-16);
-  EXPECT_NEAR(thirty.axis_x.y, std::sin(ToRadians(30_deg)), 2.0e-16);
+  EXPECT_NEAR(thirty.axis_x.x, static_cast<double>(std::cos(ToRadians(30_deg))),
+              2.0e-16);
+  EXPECT_NEAR(thirty.axis_x.y, static_cast<double>(std::sin(ToRadians(30_deg))),
+              2.0e-16);
   auto const negative =
     ggems::geometry::BuildRotationXYZ(0_deg, 0_deg, -45.0_deg);
   auto const radians = ggems::geometry::BuildRotationXYZ(
     0_rad, 0_rad, MakeRadians(-std::numbers::pi_v<long double> / 4.0L));
-  EXPECT_NEAR(negative.axis_x.x, std::cos(ToRadians(-45.0_deg)), 2.0e-16);
-  EXPECT_NEAR(negative.axis_x.y, std::sin(ToRadians(-45.0_deg)), 2.0e-16);
+  EXPECT_NEAR(negative.axis_x.x,
+              static_cast<double>(std::cos(ToRadians(-45.0_deg))), 2.0e-16);
+  EXPECT_NEAR(negative.axis_x.y,
+              static_cast<double>(std::sin(ToRadians(-45.0_deg))), 2.0e-16);
   EXPECT_DOUBLE_EQ(negative.axis_x.x, radians.axis_x.x);
   EXPECT_DOUBLE_EQ(negative.axis_y.x, radians.axis_y.x);
 }

@@ -227,11 +227,12 @@ auto RunCursorProbe(geometry::GGEMSWorld const &world,
       (world.HasPriorities() ? 6U : 0U),
     0U);
   auto result_buffer = Upload(context, std::span<std::uint32_t const>{result});
-  auto const &program = test::GetAnalyticTraceProgram(
-    std::string{ProbeSource()},
-    std::format("-I{}{}",
-                std::filesystem::path{GGEMS_TEST_KERNEL_ROOT}.generic_string(),
-                world.HasPriorities() ? " -DGGEMS_HAS_PRIORITIES=1" : ""));
+  std::string const probe_source{ProbeSource()};
+  auto const probe_options = std::format(
+    "-I{}{}", std::filesystem::path{GGEMS_TEST_KERNEL_ROOT}.generic_string(),
+    world.HasPriorities() ? " -DGGEMS_HAS_PRIORITIES=1" : "");
+  auto const &program =
+    test::GetAnalyticTraceProgram(probe_source, probe_options);
   ocl::GGEMSOpenCLKernel kernel{
     context, cl::Kernel(program, "local_cursor_probe"), "local_cursor_probe"};
   kernel.SetArgSVMPointer(0U, world_buffer.GetData());

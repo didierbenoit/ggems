@@ -21,7 +21,8 @@
 
 /*!
  * \file
- * \brief Checks complete voxel histories through the production OpenCL worker.
+ * \brief Checks complete voxel and hybrid histories through the production
+ * OpenCL worker.
  *
  * \author Julien BERT <julien.bert@univ-brest.fr>
  * \author Didier BENOIT <didier.benoit@inserm.fr>
@@ -42,9 +43,11 @@
 #include <numbers>
 #include <optional>
 #include <random>
+#include <set>
 #include <string>
 #include <span>
 #include <string_view>
+#include <utility>
 #include <variant>
 #include <vector>
 
@@ -57,8 +60,15 @@
 #include "GGEMS/geometry/GGEMSAnalyticOccurrenceRecord.hh"
 #include "GGEMS/geometry/GGEMSBox.hh"
 #include "GGEMS/geometry/GGEMSBoxPoseRecord.hh"
+#include "GGEMS/geometry/GGEMSCons.hh"
+#include "GGEMS/geometry/GGEMSEllipsoid.hh"
 #include "GGEMS/geometry/GGEMSGeometryTypes.hh"
 #include "GGEMS/geometry/GGEMSMesh.hh"
+#include "GGEMS/geometry/GGEMSPolyhedra.hh"
+#include "GGEMS/geometry/GGEMSRigidPose.hh"
+#include "GGEMS/geometry/GGEMSSphere.hh"
+#include "GGEMS/geometry/GGEMSTrap.hh"
+#include "GGEMS/geometry/GGEMSTrd.hh"
 #include "GGEMS/geometry/GGEMSTubs.hh"
 #include "GGEMS/geometry/GGEMSVolumeAuthoring.hh"
 #include "GGEMS/geometry/GGEMSVoxelizedVolume.hh"
@@ -180,8 +190,10 @@ auto Trace(geometry::GGEMSWorld const &world, Ray const &ray,
                 root.generic_string(), random.GetKernelBuildDefinition(),
                 mesh_ids.empty() ? "" : " -DGGEMS_HAS_MESH=1",
                 world.HasPriorities() ? " -DGGEMS_HAS_PRIORITIES=1" : ""));
+  auto const trace_source =
+    instrument ? test::InstrumentStream(root) : std::string{};
   auto const &program =
-    instrument ? test::GetAnalyticTraceProgram(test::InstrumentStream(root),
+    instrument ? test::GetAnalyticTraceProgram(trace_source,
                                                production.GetBuildOptions())
                : production.GetProgramNative();
   return test::RunStream(context, program, random, record, std::span{analytic},
@@ -274,7 +286,7 @@ auto CheckTopology(test::StreamResult const &result, std::size_t offset,
     item.event,
     item.material,
   };
-  EXPECT_EQ(actual, expected);
+  EXPECT_EQ(actual, expected) << "departure, arrival, event, material";
   if (item.faces) {
     EXPECT_EQ(result.trace[offset + 2U], *item.faces);
   }
@@ -290,7 +302,9 @@ struct CoordinateCheck {
 /*! \brief Compares a short trajectory within its admitted FP32 band. */
 auto CheckCoordinate(CoordinateCheck const &reference) -> void {
   EXPECT_TRUE(std::isfinite(reference.actual));
-  EXPECT_LE(std::abs(reference.actual - reference.ideal), reference.budget);
+  EXPECT_LE(std::abs(reference.actual - reference.ideal), reference.budget)
+    << std::format("expected {} pm, got {} pm", reference.ideal,
+                   reference.actual);
 }
 
 /*! \brief Independent physical flight and its frozen spatial error budget. */
@@ -309,7 +323,9 @@ auto CheckParameter(test::StreamResult const &result,
   EXPECT_TRUE(std::isfinite(parameter));
   EXPECT_GT(parameter, 0.0F);
   EXPECT_LE(std::abs((parameter - reference.expected) * reference.norm),
-            reference.budget);
+            reference.budget)
+    << std::format("expected segment {} pm, got {} pm", reference.expected,
+                   parameter);
 }
 /*! \brief Checks all accepted physical intervals without reproducing the
  * kernel. */
@@ -322,7 +338,7 @@ auto CheckTrajectory(test::StreamResult const &result,
   double previous{};
   auto departure = initial_owner;
   for (std::size_t index = 0; index < expected.size(); ++index) {
-    SCOPED_TRACE(index);
+    SCOPED_TRACE(std::format("boundary index {}", index));
     auto const offset = 1U + (test::k_trace_stride * index);
     auto const &item = expected[index];
     CheckTopology(result, offset, item, departure);
@@ -335,6 +351,7 @@ auto CheckTrajectory(test::StreamResult const &result,
                    offset);
     auto const point = Point(result, offset);
     for (std::size_t axis = 0; axis < 3U; ++axis) {
+      SCOPED_TRACE(std::format("axis {}", axis));
       double const ideal =
         (ray.start[axis] + (item.parameter_mm * ray.direction[axis])) * k_mm;
       CheckCoordinate({
@@ -354,9 +371,15 @@ auto Check(geometry::GGEMSWorld const &world, Vector const &start,
            std::uint32_t initial_owner = 0U,
            std::uint32_t initial_material = 0U, PaletteAliases aliases = {})
   -> void {
+  SCOPED_TRACE(std::format("origin=({}, {}, {}) mm, direction=({}, {}, {})",
+                           start[0], start[1], start[2], direction[0],
+                           direction[1], direction[2]));
   ASSERT_NO_THROW(world.Validate());
   Ray const ray{.start = start, .direction = direction};
+  std::vector<Crossing> expected{crossings.begin(), crossings.end()};
+  expected.push_back(WorldExit(world, ray));
   auto const result = Trace(world, ray, true, 0U, aliases);
+  ASSERT_EQ(result.trace[0], expected.size()) << "accepted boundary count";
   CheckCompletion(result);
   auto const initial = test::k_initial_owner_index;
   std::array const actual{
@@ -365,10 +388,7 @@ auto Check(geometry::GGEMSWorld const &world, Vector const &start,
     result.trace[initial + 2U],
   };
   std::array<std::int64_t, 3> const owner{initial_owner, initial_material, 0U};
-  EXPECT_EQ(actual, owner);
-  std::vector<Crossing> expected{crossings.begin(), crossings.end()};
-  expected.push_back(WorldExit(world, ray));
-  ASSERT_EQ(result.trace[0], expected.size());
+  EXPECT_EQ(actual, owner) << "initial owner, material, location status";
   double band = world.GetNavigationTolerancePM();
   for (std::size_t index = 0; index < world.GetVolumeCount(); ++index) {
     band = std::max(
@@ -1050,8 +1070,12 @@ using GGEMSHybridStream = GGEMSNavigationDeviceTest;
 // Each three-family scene has one unique Material per family. Their dense
 // identities follow the package order after World, independent of priority.
 enum class Family : std::uint8_t { Box = 1U, Mesh, Grid };
-using Slab = std::variant<geometry::GGEMSBox, geometry::GGEMSMesh,
-                          geometry::GGEMSVoxelizedVolume>;
+/*! \brief Independently authored placements with a prescribed X chord. */
+using Slab = std::variant<geometry::GGEMSBox, geometry::GGEMSSphere,
+                          geometry::GGEMSTubs, geometry::GGEMSCons,
+                          geometry::GGEMSPolyhedra, geometry::GGEMSEllipsoid,
+                          geometry::GGEMSTrd, geometry::GGEMSTrap,
+                          geometry::GGEMSMesh, geometry::GGEMSVoxelizedVolume>;
 
 auto HybridWorld() -> geometry::GGEMSWorld {
   geometry::GGEMSWorld world;
@@ -1106,14 +1130,26 @@ auto MakeSlab(Family family, int left, int right, std::string_view material,
   return mesh;
 }
 
+/*!
+ * \brief Captures one placement after declaring any relative priority.
+ * \param[in,out] world Scene receiving the placement.
+ * \param[in,out] source Detached volume to capture.
+ * \param[in] lower Previously captured priority target, if any.
+ */
 auto AddSlab(geometry::GGEMSWorld &world, Slab &source,
              Slab const *lower = nullptr) -> void {
+  auto const *target =
+    lower == nullptr
+      ? nullptr
+      : std::visit(
+          [](auto const &volume) -> geometry::GGEMSRigidPose const * {
+            return &volume;
+          },
+          *lower);
   std::visit(
     [&](auto &volume) -> void {
-      if (lower != nullptr) {
-        std::visit(
-          [&](auto const &target) -> void { volume.SetPriorityOver(target); },
-          *lower);
+      if (target != nullptr) {
+        volume.SetPriorityOver(*target);
       }
       world.AddVolume(volume);
     },
@@ -1143,7 +1179,6 @@ struct Interface {
 auto CheckRay(geometry::GGEMSWorld const &world,
               std::span<Interface const> interfaces, double start,
               double direction) -> void {
-  SCOPED_TRACE(std::format("x = {} mm, direction = {}", start, direction));
   Medium initial = k_world;
   Medium left = k_world;
   std::vector<Crossing> crossings;
@@ -1172,44 +1207,234 @@ auto CheckRay(geometry::GGEMSWorld const &world,
 }
 
 constexpr std::array k_families{Family::Box, Family::Mesh, Family::Grid};
+
+/*! \brief One prototype for either fixed role in the pair matrix. */
+struct NamedSlab {
+  /*! \brief Shape name for the failure trace. */
+  std::string_view name;
+  /*! \brief Detached prototype copied for each priority order. */
+  Slab shape;
+};
+
+/*!
+ * \brief Creates ten solids with the same 8 mm central X chord.
+ * \param[in] center X coordinate of the chord midpoint in millimeters.
+ * \param[in] material Distinct material for this side of the overlap.
+ * \return One independent prototype per type in material package order.
+ */
+auto PairSlabs(int center, std::string_view material)
+  -> std::array<NamedSlab, 10> {
+  auto const position =
+    geometry::MakePositionPM(center * 1'000'000'000LL, 0, 0);
+  auto const medium = materials::builtins::BuildBuiltInMaterial(material);
+  auto const place = [&](auto &shape) -> Slab {
+    return shape.SetPosition(position).SetMaterial(medium);
+  };
+
+  // At z = 0 the Cons radius is 4 and the Trd width is 8. At y = 0
+  // the Trap width is also 8. The square has a pair of faces at x = ±4.
+  std::array const planes{PositionCoordinate{-3'000'000'000LL},
+                          PositionCoordinate{3'000'000'000LL}};
+  return {{
+    {.name = "Box",
+     .shape = MakeSlab(Family::Box, center - 4, center + 4, material)},
+    {.name = "Sphere", .shape = place(geometry::GGEMSSphere{}.SetRadius(4_mm))},
+    {.name = "Tubs",
+     .shape = place(geometry::GGEMSTubs{}.SetRadii(4_mm).SetLength(6_mm))},
+    {.name = "Cons",
+     .shape = place(geometry::GGEMSCons{}
+                      .SetNegativeZRadii(0_mm, 3_mm)
+                      .SetPositiveZRadii(0_mm, 5_mm)
+                      .SetLength(6_mm))},
+    {.name = "Polyhedra",
+     .shape = place(
+       geometry::GGEMSPolyhedra{}
+         .SetSideCount(4U)
+         .SetStartAngle(45_deg)
+         .SetZProfile(planes, std::array{0_mm, 0_mm}, std::array{4_mm, 4_mm}))},
+    {.name = "Ellipsoid",
+     .shape = place(geometry::GGEMSEllipsoid{}.SetSemiAxes(4_mm, 3_mm, 2_mm))},
+    {.name = "Trd",
+     .shape = place(geometry::GGEMSTrd{}
+                      .SetNegativeZFace(6_mm, 4_mm)
+                      .SetPositiveZFace(10_mm, 4_mm)
+                      .SetLength(6_mm))},
+    {.name = "Trap",
+     .shape = place(geometry::GGEMSTrap{}
+                      .SetNegativeZFace(4_mm, 6_mm, 10_mm)
+                      .SetPositiveZFace(4_mm, 6_mm, 10_mm)
+                      .SetLength(6_mm))},
+    {.name = "Mesh",
+     .shape = MakeSlab(Family::Mesh, center - 4, center + 4, material)},
+    {.name = "Voxelized",
+     .shape = MakeSlab(Family::Grid, center - 4, center + 4, material)},
+  }};
+}
+
+/*!
+ * \brief Classifies authored placements before packing any device records.
+ * \param[in] shape One of the ten pair prototypes.
+ * \return Dense material group in package order after World.
+ */
+auto MaterialGroup(Slab const &shape) -> unsigned {
+  if (std::holds_alternative<geometry::GGEMSMesh>(shape)) {
+    return 1U;
+  }
+  if (std::holds_alternative<geometry::GGEMSVoxelizedVolume>(shape)) {
+    return 2U;
+  }
+  return 0U;
+}
 } // namespace
 
+/*! \brief Checks visible ownership in both orders of every unordered pair. */
 TEST_F(GGEMSHybridStream, PairOrders) {
-  for (auto left : k_families) {
-    for (auto right : k_families) {
-      if (right < left) {
-        continue;
-      }
+  auto const lefts = PairSlabs(-2, "Water");
+  auto const rights = PairSlabs(2, "Aluminum");
+  std::set<std::pair<std::size_t, std::size_t>> pairs;
+  unsigned scenes{};
+  unsigned rays{};
+  std::span<NamedSlab const> remaining{rights};
+  for (auto const &left : lefts) {
+    for (auto const &right : remaining) {
+      SCOPED_TRACE(
+        std::format("L={} (Water), R={} (Aluminum)", left.name, right.name));
+      ASSERT_TRUE(
+        pairs.emplace(std::minmax(left.shape.index(), right.shape.index()))
+          .second);
+      auto const left_group = MaterialGroup(left.shape);
+      auto const right_group = MaterialGroup(right.shape);
+      ASSERT_LE(left_group, right_group);
       for (bool left_wins : {true, false}) {
-        SCOPED_TRACE(std::format("L={}, R={}, L wins={}",
-                                 static_cast<unsigned>(left),
-                                 static_cast<unsigned>(right), left_wins));
+        SCOPED_TRACE(left_wins ? "L > R" : "R > L");
         auto world = HybridWorld();
-        auto first = MakeSlab(left, -6, 2, "Water");
-        auto second = MakeSlab(right, -2, 6, "Aluminum");
+        auto first = left.shape;
+        auto second = right.shape;
+        // Preserve the original mesh rays on the face diagonal. Only
+        // the seven new analytical/mesh pairs use the offset chord.
+        if (auto *mesh = std::get_if<geometry::GGEMSMesh>(&second);
+            mesh != nullptr && left_group == 0U &&
+            !std::holds_alternative<geometry::GGEMSBox>(first)) {
+          mesh->SetPosition(
+            geometry::MakePositionPM(2'000'000'000LL, 1'000'000'000LL, 0));
+        }
         auto &lower = left_wins ? second : first;
         auto &higher = left_wins ? first : second;
         AddSlab(world, lower);
         AddSlab(world, higher, &lower);
+        ++scenes;
 
-        // Physical IDs follow capture. In a mixed pair the earlier family
-        // in package order always receives dense MaterialID 1.
+        // Physical IDs follow capture. All eight analytical types share
+        // one group, so even unlike shapes within it use capture order.
         auto const left_id = left_wins ? 2U : 1U;
         auto const right_id = left_wins ? 1U : 2U;
-        Medium const l{left_id, left == right ? left_id : 1U};
-        Medium const r{right_id, left == right ? right_id : 2U};
+        auto const same_group = left_group == right_group;
+        Medium const l{.volume = left_id,
+                       .material = same_group ? left_id : 1U};
+        Medium const r{.volume = right_id,
+                       .material = same_group ? right_id : 2U};
         std::array const sequence{
           Interface{-6, l, k_entry, k_exit},
           left_wins ? Interface{2, r, k_exit, k_entry}
                     : Interface{-2, r, k_entry, k_exit},
           Interface{6, k_world, k_exit, k_entry},
         };
-        CheckRay(world, sequence, -10, 1);
-        CheckRay(world, sequence, 10, -1);
-        CheckRay(world, sequence, 0.25, 1);
+        for (auto const &[start, direction] :
+             {std::pair{-10.0, 1.0}, std::pair{10.0, -1.0},
+              std::pair{0.25, 1.0}}) {
+          CheckRay(world, sequence, start, direction);
+          if (HasFatalFailure()) {
+            return;
+          }
+          ++rays;
+        }
       }
     }
+    remaining = remaining.subspan(1U);
   }
+  RecordProperty("unique_pairs", pairs.size());
+  RecordProperty("ordered_scenes", scenes);
+  RecordProperty("matrix_rays", rays);
+  EXPECT_EQ(pairs.size(), 55U);
+  EXPECT_EQ(scenes, 110U);
+  EXPECT_EQ(rays, 330U);
+}
+
+namespace {
+/*!
+ * \brief Builds a centered Water/Aluminum grid with an internal face at zero.
+ * \return Eight 2 mm cells along X, with a 16 mm transverse span.
+ */
+auto SplitGrid() -> geometry::GGEMSVoxelizedVolume {
+  std::array<std::uint16_t, 8> const labels{10, 10, 10, 10, 20, 20, 20, 20};
+  GGEMSVoxelizedTestFixture const files{
+    {8U, 1U, 1U}, "2 16 16", labels, "10 10 Water\n20 20 Aluminum\n"};
+  return files.Import();
+}
+} // namespace
+
+/*! \brief Recovers the far grid material behind a mesh in both directions. */
+TEST_F(GGEMSHybridStream, MeshInsideSplitGrid) {
+  SCOPED_TRACE("Tungsten mesh > Water/Aluminum grid");
+  auto world = HybridWorld();
+  Slab grid = SplitGrid();
+  auto mesh = MakeSlab(Family::Mesh, -3, 3, "Tungsten", 1);
+  AddSlab(world, grid);
+  AddSlab(world, mesh, &grid);
+
+  // The grid owns volume 1. Tungsten precedes its two palette entries.
+  constexpr Medium water{.volume = 1U, .material = 2U};
+  constexpr Medium tungsten{.volume = 2U, .material = 1U};
+  constexpr Medium aluminum{.volume = 1U, .material = 3U};
+  constexpr std::array sequence{
+    Interface{.x = -8, .right = water, .forward = k_entry, .reverse = k_exit},
+    Interface{
+      .x = -3, .right = tungsten, .forward = k_entry, .reverse = k_exit},
+    Interface{.x = 3, .right = aluminum, .forward = k_exit, .reverse = k_entry},
+    Interface{.x = 8, .right = k_world, .forward = k_exit, .reverse = k_entry},
+  };
+  CheckRay(world, sequence, -10, 1);
+  CheckRay(world, sequence, 10, -1);
+}
+
+/*! \brief Crosses the Y faces of a rotated insert on an oblique ray. */
+TEST_F(GGEMSHybridStream, ObliqueRotatedBoxInsideSplitGrid) {
+  SCOPED_TRACE("Tungsten box rotated 90 degrees about Z > Water/Aluminum grid");
+  auto world = HybridWorld();
+  auto const grid = SplitGrid();
+  world.AddVolume(grid);
+  geometry::GGEMSBox box;
+  box.SetSize(4_mm, 6_mm, 4_mm)
+    .SetRotation(0_deg, 0_deg, 90_deg)
+    .SetMaterial(materials::builtins::BuildBuiltInMaterial("Tungsten"))
+    .SetPriorityOver(grid);
+  world.AddVolume(box);
+
+  // y = 3x/4 reaches y = ±2 at x = ±8/3, before the x = ±3 limits.
+  // Cumulative parameters are (x + 10) / 0.8. Check appends World exit.
+  constexpr std::array crossings{
+    Crossing{.parameter_mm = 5.0 / 2.0,
+             .owner = 1U,
+             .material = 2U,
+             .event = k_entry,
+             .faces = std::nullopt},
+    Crossing{.parameter_mm = 55.0 / 6.0,
+             .owner = 2U,
+             .material = 1U,
+             .event = k_entry,
+             .faces = std::nullopt},
+    Crossing{.parameter_mm = 95.0 / 6.0,
+             .owner = 1U,
+             .material = 3U,
+             .event = k_exit,
+             .faces = std::nullopt},
+    Crossing{.parameter_mm = 45.0 / 2.0,
+             .owner = 0U,
+             .material = 0U,
+             .event = k_exit,
+             .faces = std::nullopt},
+  };
+  Check(world, {-10, -7.5, 0}, {0.8, 0.6, 0}, crossings);
 }
 
 TEST_F(GGEMSHybridStream, TransitiveOrders) {

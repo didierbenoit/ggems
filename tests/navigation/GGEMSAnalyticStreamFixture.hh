@@ -300,7 +300,7 @@ RunStream(ocl::GGEMSOpenCLContext &context, cl::Program const &program,
   energy.distribution_type = sources::ToKernelEnergyDistributionType(
     sources::GGEMSEnergyDistributionType::Mono);
   auto energies = buffer(energy);
-  auto values = buffer(std::uint64_t{0});
+  auto energy_values = buffer(std::uint64_t{0});
   auto tickets = buffer(std::uint64_t{0});
   auto counters_buffer = buffer(transport::GGEMSTransportCounters{});
   observer::GGEMSObserverConfigRecord capture{};
@@ -352,7 +352,7 @@ RunStream(ocl::GGEMSOpenCLContext &context, cl::Program const &program,
   kernel.SetArg(12U, cl_uint{0});
   kernel.SetArg(13U, cl_uint{workers});
   kernel.SetArgSVMPointer(14U, energies.GetData());
-  kernel.SetArgSVMPointer(15U, values.GetData());
+  kernel.SetArgSVMPointer(15U, energy_values.GetData());
   kernel.SetArgSVMPointer(16U, tickets.GetData());
   kernel.SetArgSVMPointer(17U, populations.GetData());
   kernel.SetArgSVMPointer(18U, emissions.GetData());

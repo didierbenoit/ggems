@@ -620,8 +620,9 @@ TEST_F(GGEMSNavigationDeviceTest, RepeatedClaimsPreserveGantryRays) {
       context, root / "transport", "particle_stream_transport",
       std::format("-I{} {} -DGGEMS_ENABLE_TRANSPORT_OBSERVER=1",
                   root.generic_string(), random.GetKernelBuildDefinition()));
-  auto const &program = test::GetAnalyticTraceProgram(
-    test::InstrumentStream(root), production.GetBuildOptions());
+  auto const trace_source = test::InstrumentStream(root);
+  auto const &program =
+    test::GetAnalyticTraceProgram(trace_source, production.GetBuildOptions());
   std::vector<std::array<std::int64_t, test::k_trace_values>> traces(k_workers);
   auto const axis =
     test::RunStream(context, program, random, bounds, std::span{volumes},

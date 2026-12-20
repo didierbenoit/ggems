@@ -1371,7 +1371,7 @@ TEST_F(GGEMSNavigationDeviceTest,
 // Preserves a multi-volume Run snapshot independently of observer capture.
 TEST_F(GGEMSNavigationDeviceTest,
        MultipleOccurrenceRunRetainsWorldInBothObserverModes) {
-  for (auto const [observed, with_mesh] :
+  for (auto const &[observed, with_mesh] :
        {std::pair{false, false}, std::pair{true, false},
         std::pair{true, true}}) {
     SCOPED_TRACE(with_mesh);
