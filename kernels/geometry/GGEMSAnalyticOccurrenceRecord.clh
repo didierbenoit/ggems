@@ -93,7 +93,7 @@ typedef struct GGEMSAnalyticOccurrenceRecord {
  *
  * In hybrid scenes a parallel array of these records immediately follows
  * the occurrence descriptors. The immutable lists contain sorted target
- * group IDs. Placement-specific pruning changes only the active count.
+ * group IDs. The active count and ancestor scan mask depend on the pose.
  */
 typedef struct GGEMSPriorityRecord {
   /*! \brief Nearest targeted ancestor's VolumeID, including self, or zero. */
@@ -104,6 +104,13 @@ typedef struct GGEMSPriorityRecord {
 
   /*! \brief List length in uint32 entries, zero if all targets are disjoint. */
   uint active_count;
+
+  /*!
+   * \brief Bit zero requests a sibling scan, then one bit per parent up to
+   * World. A clear bit rules out an interruption at that level. Daughters
+   * are independent of this mask.
+   */
+  uint ancestor_scan_mask;
 } GGEMSPriorityRecord;
 
 /*!

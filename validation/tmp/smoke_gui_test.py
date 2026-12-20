@@ -8,7 +8,7 @@ try:
     # --------------------------------------------------------------------------
     opencl = ggems.opencl.GGEMSOpenCL()
     opencl.set_worker_count(2_097_152)
-    opencl.select_devices("0")
+    opencl.select_devices("1")
     opencl.initialize()
 
     # --------------------------------------------------------------------------
@@ -68,7 +68,7 @@ try:
     crystal.set_material("LSO")
     crystal.set_color(ggems.colors.red_ruby)
 
-    module.linear_repeater(crystal, count=(1, 8, 8), pitch=(0.0, 4.15, 4.0), unit="mm")
+    # module.linear_repeater(crystal, count=(1, 8, 8), pitch=(0.0, 4.15, 4.0), unit="mm")
     block.linear_repeater(module, count=8, pitch=36.5625, unit="mm", axis="Z")
     gantry.circular_repeater(block, count=56, axis="Z")
 

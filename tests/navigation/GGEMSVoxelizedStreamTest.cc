@@ -1500,13 +1500,18 @@ auto CheckGantry(double start, double direction) -> void {
   std::array<geometry::GGEMSPriorityRecord, 4> records{};
   constexpr auto target_offset =
     offset + sizeof(records) + (3U * sizeof(geometry::GGEMSBoxPoseRecord));
+  EXPECT_EQ(target_offset, 416U);
   ASSERT_EQ(data.size(), target_offset + sizeof(std::uint32_t));
   std::memcpy(records.data(), std::span{data}.subspan(offset).data(),
               sizeof(records));
   EXPECT_EQ(records.front().target_id, 1U);
+  EXPECT_EQ(records.front().active_count, 0U);
+  EXPECT_EQ(records.front().ancestor_scan_mask, 1U);
+  // The wall masks the grid and the two crystals are disjoint.
   for (auto const &record : std::span{records}.subspan(1U)) {
     EXPECT_EQ(record.active_count, 1U);
     EXPECT_EQ(record.list_offset, target_offset);
+    EXPECT_EQ(record.ancestor_scan_mask, 0U);
   }
   std::uint32_t target{};
   std::memcpy(&target, std::span{data}.last(sizeof(target)).data(),
@@ -1542,6 +1547,103 @@ TEST_F(GGEMSHybridStream, SingleGantryCrossing) { CheckGantry(-11.5, 1); }
 TEST_F(GGEMSHybridStream, HollowGantry) {
   CheckGantry(11.5, -1);
   CheckGantry(-6, 1);
+}
+
+namespace {
+enum class GridOrder : std::uint8_t { AboveRoot, BelowLeaf };
+
+// The Water grid spans [1, 2] mm along X inside four aluminum boxes.
+auto NestedBoxes(GridOrder order) -> geometry::GGEMSWorld {
+  auto world = HybridWorld();
+  auto grid = std::get<geometry::GGEMSVoxelizedVolume>(
+    MakeSlab(Family::Grid, 1, 2, "Water"));
+  auto const cube = [](Length width) -> geometry::GGEMSBox {
+    geometry::GGEMSBox box;
+    box.SetSize(width, width, width)
+      .SetMaterial(materials::builtins::BuildBuiltInMaterial("Aluminum"));
+    return box;
+  };
+  auto a = cube(16_mm);
+  auto b = cube(12_mm);
+  auto c = cube(8_mm);
+  auto d = cube(6_mm);
+  if (order == GridOrder::BelowLeaf) {
+    world.AddVolume(grid);
+    d.SetPriorityOver(grid);
+  }
+  a.AddVolume(b.AddVolume(c.AddVolume(d)));
+  world.AddVolume(a);
+  if (order == GridOrder::AboveRoot) {
+    world.AddVolume(grid.SetPriorityOver(a));
+  }
+  return world;
+}
+
+auto CheckNestedMasks(geometry::GGEMSWorld const &world,
+                      std::array<std::uint32_t, 5> const &expected) -> void {
+  auto const data = world.BuildAnalyticAuxiliaryBuffer();
+  std::array<geometry::GGEMSPriorityRecord, 5> records{};
+  constexpr auto offset =
+    records.size() * sizeof(geometry::GGEMSAnalyticOccurrenceRecord);
+  ASSERT_GE(data.size(), offset + sizeof(records));
+  std::memcpy(records.data(), std::span{data}.subspan(offset).data(),
+              sizeof(records));
+  std::array<std::uint32_t, 5> masks{};
+  std::ranges::transform(records, masks.begin(),
+                         &geometry::GGEMSPriorityRecord::ancestor_scan_mask);
+  EXPECT_EQ(masks, expected);
+}
+} // namespace
+
+// A, B, C and D each retain only the World collection. G wins over A.
+TEST_F(GGEMSHybridStream, WorldGridBeyondThreeEmptyLevels) {
+  auto const world = NestedBoxes(GridOrder::AboveRoot);
+  CheckNestedMasks(world, {1U, 2U, 4U, 8U, 0U});
+
+  // D -> G -> D -> C -> B -> A -> World. Check appends the 16 mm exit.
+  constexpr auto crossing = [](double x, Medium arrival,
+                               std::uint32_t event) -> Crossing {
+    return {.parameter_mm = x,
+            .owner = arrival.volume,
+            .material = arrival.material,
+            .event = event,
+            .faces = std::nullopt};
+  };
+  constexpr std::array crossings{
+    crossing(1, {.volume = 5U, .material = 2U}, k_entry),
+    crossing(2, {.volume = 4U, .material = 1U}, k_exit),
+    crossing(3, {.volume = 3U, .material = 1U}, k_exit),
+    crossing(4, {.volume = 2U, .material = 1U}, k_exit),
+    crossing(6, {.volume = 1U, .material = 1U}, k_exit),
+    crossing(8, k_world, k_exit),
+  };
+  Check(world, {0, 0, 0}, {1, 0, 0}, crossings, 4U, 1U);
+}
+
+// G was captured first. D > G leaves A and G incomparable at World.
+TEST_F(GGEMSHybridStream, ChildPriorityCannotHideWorldConflict) {
+  auto const world = NestedBoxes(GridOrder::BelowLeaf);
+  ASSERT_NO_THROW(world.Validate());
+  CheckNestedMasks(world, {1U, 1U, 2U, 4U, 8U});
+  auto const result =
+    Trace(world, {.start = {0, 0, 0}, .direction = {1, 0, 0}});
+  EXPECT_EQ(result.trace.at(test::k_initial_owner_index), 5U);
+  EXPECT_EQ(result.trace.at(test::k_initial_owner_index + 1U), 1U);
+  EXPECT_EQ(result.trace.at(test::k_initial_owner_index + 2U), 0U);
+  // The rejected proposal reached the first grid face at X = 1 mm.
+  CheckParameter(result,
+                 {.expected = k_mm,
+                  .norm = 1.0,
+                  .budget = world.GetVolumeNavigationTolerancePM(0U)},
+                 1U);
+  EXPECT_EQ(result.trace.front(), 0);
+  EXPECT_EQ(result.counts.completed_history_count, 0U);
+  EXPECT_EQ(result.counts.escaped_world_count, 0U);
+  EXPECT_EQ(result.counts.unresolved_geometry_count, 1U);
+  EXPECT_EQ(result.counts.outside_world_count, 0U);
+  EXPECT_EQ(result.counts.overflow_count, 0U);
+  EXPECT_EQ(result.observer_counts.record_count, 1U);
+  EXPECT_TRUE(result.unchanged_rng);
 }
 
 TEST_F(GGEMSHybridStream, ContactAndIncomparableBirth) {

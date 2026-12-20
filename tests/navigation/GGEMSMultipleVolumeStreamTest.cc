@@ -49,6 +49,7 @@
 #include <sstream>
 #include <string>
 #include <string_view>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -1672,6 +1673,16 @@ TEST_F(GGEMSNavigationDeviceTest, ExplicitRefreshPublishesBetweenRuns) {
 // one FP32 spacing (4096 pm). The higher box splits that flight into
 // three 8 mm moves, each rounding to zero Y displacement.
 TEST_F(GGEMSNavigationDeviceTest, HybridRefreshPublishesBetweenRuns) {
+  using geometry::GGEMSPriorityRecord;
+  EXPECT_TRUE(std::is_standard_layout_v<GGEMSPriorityRecord>);
+  EXPECT_TRUE(std::is_trivially_copyable_v<GGEMSPriorityRecord>);
+  EXPECT_EQ(sizeof(GGEMSPriorityRecord), 16U);
+  EXPECT_EQ(alignof(GGEMSPriorityRecord), 4U);
+  EXPECT_EQ(offsetof(GGEMSPriorityRecord, target_id), 0U);
+  EXPECT_EQ(offsetof(GGEMSPriorityRecord, list_offset), 4U);
+  EXPECT_EQ(offsetof(GGEMSPriorityRecord, active_count), 8U);
+  EXPECT_EQ(offsetof(GGEMSPriorityRecord, ancestor_scan_mask), 12U);
+
   SingleWorker const worker;
   constexpr std::int64_t y = 1LL << 35;
   constexpr std::int64_t mm = (1_mm).value;
@@ -1723,20 +1734,24 @@ TEST_F(GGEMSNavigationDeviceTest, HybridRefreshPublishesBetweenRuns) {
     run.SetObserver(observer);
     ASSERT_NO_THROW(run.Initialize());
     auto const bytes = world->BuildAnalyticAuxiliaryBuffer().size();
+    // Two occurrences, two priority records, one box pose and one target.
+    ASSERT_EQ(bytes, 188U);
     auto const check_layout = [&](bool overlap) -> void {
       auto const data = world->BuildAnalyticAuxiliaryBuffer();
       ASSERT_EQ(data.size(), bytes);
       constexpr auto offset =
         2U * sizeof(geometry::GGEMSAnalyticOccurrenceRecord);
-      EXPECT_EQ(sizeof(geometry::GGEMSPriorityRecord), 12U);
-      EXPECT_EQ(alignof(geometry::GGEMSPriorityRecord), 4U);
-      std::array<geometry::GGEMSPriorityRecord, 2> records{};
+      std::array<GGEMSPriorityRecord, 2> records{};
       ASSERT_GE(data.size(), offset + sizeof(records));
       std::memcpy(records.data(), std::span{data}.subspan(offset).data(),
                   sizeof(records));
-      EXPECT_EQ(records[0].target_id, 1U);
-      ASSERT_EQ(records[1].list_offset, bytes - sizeof(std::uint32_t));
-      EXPECT_EQ(records[1].active_count, overlap ? 1U : 0U);
+      auto const &[grid_priority, box_priority] = records;
+      EXPECT_EQ(grid_priority.target_id, 1U);
+      EXPECT_EQ(grid_priority.active_count, 0U);
+      EXPECT_EQ(grid_priority.ancestor_scan_mask, overlap ? 1U : 0U);
+      ASSERT_EQ(box_priority.list_offset, bytes - sizeof(std::uint32_t));
+      EXPECT_EQ(box_priority.active_count, overlap ? 1U : 0U);
+      EXPECT_EQ(box_priority.ancestor_scan_mask, 0U);
       std::uint32_t target{};
       std::memcpy(&target, std::span{data}.last(sizeof(target)).data(),
                   sizeof(target));
@@ -1765,12 +1780,17 @@ TEST_F(GGEMSNavigationDeviceTest, HybridRefreshPublishesBetweenRuns) {
     ASSERT_NO_THROW(run.UpdateGeometry());
     check_layout(true);
     observe(2U, true);
+    auto const overlapping = run.CaptureLastRun().geometry;
+    ASSERT_TRUE(overlapping);
+    ASSERT_EQ(overlapping->size(), 2U);
+    EXPECT_DOUBLE_EQ(overlapping->back().pose.position_pm.back(), 0.0);
     ASSERT_TRUE(original.geometry);
     ASSERT_EQ(original.geometry->size(), 2U);
     EXPECT_DOUBLE_EQ(original.geometry->back().pose.position_pm[2], 20 * k_mm);
     place(60 * mm);
     EXPECT_THROW(run.UpdateGeometry(), GGEMSRecoverable);
     observe(3U, true);
+    EXPECT_EQ(run.CaptureLastRun().geometry, overlapping);
     place(20 * mm);
     ASSERT_NO_THROW(run.UpdateGeometry());
     check_layout(false);

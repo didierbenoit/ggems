@@ -105,6 +105,11 @@ __kernel void local_cursor_probe(
   output[layout + 2U] = sizeof(GGEMSParticleState);
   __global GGEMSAnalyticOccurrenceRecord const *records = auxiliary;
   output[layout + 3U] = records[0].sibling_bvh_offset;
+  __global GGEMSPriorityRecord const *priorities =
+    (__global GGEMSPriorityRecord const *)(records + world->occurrence_count);
+  for (uint index = 0U; index < world->occurrence_count; ++index) {
+    output[layout + 6U + index] = priorities[index].ancestor_scan_mask;
+  }
 #endif
   if (status != GGEMS_NAVIGATION_RESOLVED) { return; }
   particle.current_volume_id = (uint)(owner >> 32U);
@@ -224,7 +229,7 @@ auto RunCursorProbe(geometry::GGEMSWorld const &world,
   auto ray_buffer = Upload(context, std::span<float const>{ray});
   std::vector<std::uint32_t> result(
     3U + (9U * static_cast<std::size_t>(record.max_boundary_events)) +
-      (world.HasPriorities() ? 6U : 0U),
+      (world.HasPriorities() ? 6U + world.GetVolumeCount() : 0U),
     0U);
   auto result_buffer = Upload(context, std::span<std::uint32_t const>{result});
   std::string const probe_source{ProbeSource()};
@@ -502,7 +507,7 @@ TEST_F(GGEMSVoxelizedLocalCursor, HybridTurnReplacesCachedEntry) {
   auto const result = RunCursorProbe(world, {-2.5e9F, 0, 0, 1, 0, 0});
   ASSERT_EQ(result[1], 0U);
   ASSERT_EQ(result[0], 5U);
-  auto const layout = std::span{result}.last(7U);
+  auto const layout = std::span{result}.last(7U + world.GetVolumeCount());
   EXPECT_EQ(layout[0], 88U);
   EXPECT_EQ(layout[1], sizeof(geometry::GGEMSAnalyticOccurrenceRecord));
   EXPECT_EQ(layout[2], sizeof(geometry::GGEMSPriorityRecord));
@@ -510,6 +515,13 @@ TEST_F(GGEMSVoxelizedLocalCursor, HybridTurnReplacesCachedEntry) {
   EXPECT_NE(layout[4], 0U);
   EXPECT_EQ(layout[5], 2U);
   EXPECT_EQ(layout[6], 2U);
+  // The grid needs the indexed World search. Each box either wins against
+  // the grid or misses it, and all five boxes are mutually disjoint.
+  auto const masks = layout.subspan(7U);
+  EXPECT_EQ(masks.front(), 1U);
+  for (auto const mask : masks.subspan(1U)) {
+    EXPECT_EQ(mask, 0U);
+  }
   constexpr std::array expected_x{-2.0, -3.0, -3.5, -4.0, -50.0};
   constexpr std::array events{4U, 2U, 3U, 3U, 1U};
   constexpr std::array owners{1U, 3U, 1U, 0U, 0xFFFFFFFFU};

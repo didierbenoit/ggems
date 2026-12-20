@@ -245,6 +245,25 @@ auto ReachableTargets(Profiles &profiles,
 }
 
 /*!
+ * \brief Tests the same inclusive padded bounds as the device entry filter.
+ * \param[in] left First physical support in World-space FP32 pm.
+ * \param[in] right Second physical support in World-space FP32 pm.
+ * \return True unless a separating axis excludes common support.
+ */
+auto BoundsOverlap(ggems::geometry::GGEMSAnalyticOccurrenceRecord const &left,
+                   ggems::geometry::GGEMSAnalyticOccurrenceRecord const &right)
+  -> bool {
+  for (std::size_t axis = 0U; axis < 3U; ++axis) {
+    if (left.minimum_pm[axis] > right.maximum_pm[axis] ||
+        right.minimum_pm[axis] > left.maximum_pm[axis]) {
+      return false;
+    }
+  }
+
+  return true;
+}
+
+/*!
  * \brief Retains a published list unless every lower support is disjoint.
  * \param[in] occurrences Padded global support bounds, in FP32 pm.
  * \param[in] index Physical index of the potential winner.
@@ -257,16 +276,64 @@ auto MayMaskTarget(
   auto const &higher = occurrences[index];
 
   return std::ranges::any_of(targets, [&](auto id) -> bool {
-    auto const &lower = occurrences[id - 1U];
-    for (std::size_t axis = 0U; axis < 3U; ++axis) {
-      if (higher.minimum_pm[axis] > lower.maximum_pm[axis] ||
-          lower.minimum_pm[axis] > higher.maximum_pm[axis]) {
-        return false;
-      }
+    return BoundsOverlap(higher, occurrences[id - 1U]);
+  });
+}
+
+/*!
+ * \brief Retains sibling collections that may interrupt a physical owner.
+ *
+ * The owner's bounds stay fixed. Only the occupied branch changes as the
+ * search climbs. The linked lists include World grids omitted from the BVH.
+ * \param[in] occurrences Posed physical descriptors in VolumeID order.
+ * \param[in] records Published target groups and active list lengths.
+ * \param[in] reachable Interned target sets in priority graph order.
+ * \param[in] owner Zero-based physical index.
+ * \return One bit per level, starting with the owner's own siblings.
+ */
+auto AncestorScanMask(
+  std::span<ggems::geometry::GGEMSAnalyticOccurrenceRecord const> occurrences,
+  std::span<ggems::geometry::GGEMSPriorityRecord const> records,
+  std::span<Profiles::value_type *const> reachable, std::size_t owner)
+  -> std::uint32_t {
+  // Bound publication work even for a very wide collection. An unfinished
+  // proof leaves the entire level searchable.
+  constexpr std::size_t k_scan_budget = 64U;
+  std::uint32_t mask = 0U;
+  auto branch = static_cast<std::uint32_t>(owner + 1U);
+
+  for (std::uint32_t bit = 1U; branch != 0U; bit <<= 1U) {
+    auto const index = branch - 1U;
+    auto const parent = occurrences[index].parent_volume_id;
+    auto sibling = parent == 0U ? 1U : occurrences[parent - 1U].first_child_id;
+    std::span<std::uint32_t const> targets;
+
+    if (auto const count = records[index].active_count; count != 0U) {
+      targets = std::span{reachable[(2U * index) + 1U]->first}.first(count);
     }
 
-    return true;
-  });
+    for (std::size_t visited = 0U; sibling != 0U; ++visited) {
+      if (visited == k_scan_budget) {
+        mask |= bit;
+        break;
+      }
+
+      auto const &other = occurrences[sibling - 1U];
+
+      if (sibling != branch && BoundsOverlap(occurrences[owner], other)) {
+        auto const target = records[sibling - 1U].target_id;
+
+        if (target == 0U || !std::ranges::binary_search(targets, target)) {
+          mask |= bit;
+          break;
+        }
+      }
+      sibling = other.next_sibling_id;
+    }
+    branch = parent;
+  }
+
+  return mask;
 }
 
 } // namespace
@@ -452,6 +519,14 @@ auto GGEMSWorld::AppendPriorityProfiles(AuxiliaryLayout &layout,
 
     if (prepare_bounds && MayMaskTarget(layout.occurrences, index, targets)) {
       record.active_count = static_cast<std::uint32_t>(targets.size());
+    }
+  }
+
+  if (prepare_bounds) {
+    // Every placement needs a mask, even without an outgoing priority.
+    for (std::size_t index = 0U; index < records.size(); ++index) {
+      records[index].ancestor_scan_mask =
+        AncestorScanMask(layout.occurrences, records, reachable, index);
     }
   }
 }

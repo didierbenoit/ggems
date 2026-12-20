@@ -1047,8 +1047,8 @@ GGEMS_HybridLocate(__global GGEMSWorldRecord const *world,
 /*!
  * \brief Finds the first admissible interruption along the current ray.
  *
- * Search daughters, then each ancestor's siblings, up to independent World
- * roots. Incomparable entries stay eligible for a forward conflict check.
+ * Always search daughters, then the retained sibling collections up to
+ * World. Incomparable entries stay eligible for a forward conflict check.
  * Coincident entries are resolved at the shared endpoint. A limiting exit
  * retains its witness at contact. A previous exit affects only that feature.
  * \param[in] world Immutable placement counts.
@@ -1070,6 +1070,10 @@ GGEMS_HybridEntry(__global GGEMSWorldRecord const *world,
                   float3 position, float3 direction, uint current,
                   uint departed, GGEMSBoundaryWitness *result) {
   __global GGEMSAnalyticOccurrenceRecord const *occurrences = auxiliary;
+  __global GGEMSPriorityRecord const *records =
+    (__global GGEMSPriorityRecord const *)(occurrences +
+                                           world->occurrence_count);
+  uint mask = current == 0U ? 0U : records[current - 1U].ancestor_scan_mask;
   uint occupied = 0U;
 
   for (uint parent = current;;) {
@@ -1127,12 +1131,17 @@ GGEMS_HybridEntry(__global GGEMSWorldRecord const *world,
       }
     }
 
-    if (parent == 0U) {
-      return GGEMS_NAVIGATION_RESOLVED;
-    }
-
-    occupied = parent;
-    parent = occurrences[parent - 1U].parent_volume_id;
+    // Advance the occupied branch even across levels with no scan.
+    uint search;
+    do {
+      if (mask == 0U || parent == 0U) {
+        return GGEMS_NAVIGATION_RESOLVED;
+      }
+      occupied = parent;
+      parent = occurrences[parent - 1U].parent_volume_id;
+      search = mask & 1U;
+      mask >>= 1U;
+    } while (search == 0U);
   }
 }
 #endif
