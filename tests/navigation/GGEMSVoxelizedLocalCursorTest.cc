@@ -418,12 +418,11 @@ TEST_F(GGEMSVoxelizedLocalCursor,
     }
   }
 }
-TEST_F(GGEMSVoxelizedLocalCursor,
-       RejectedGlobalMovePreservesParticleAndCursor) {
-  test::GGEMSVoxelizedTestFixture const files;
-  auto world = World();
-  world.AddVolume(files.Import());
-  std::array<float, 6> const ray{-0.5e9F, -1.0e9F, -1.5e9F, 1, 0, 0};
+
+namespace {
+/*! \brief Requires byte-for-byte rollback after a valid boundary proposal. */
+auto CheckRejectedMove(geometry::GGEMSWorld const &world,
+                       std::array<float, 6> const &ray) -> void {
   auto const result = RunCursorProbe(world, ray, true);
   ASSERT_EQ(result[1], 0U);
   EXPECT_EQ(result[2], 0U);
@@ -433,6 +432,16 @@ TEST_F(GGEMSVoxelizedLocalCursor,
     result[5], result[6], result[7], result[8], result[9],
   };
   EXPECT_EQ(untouched, (std::array{0U, 0U, 0U, 0U, 0U}));
+}
+} // namespace
+
+TEST_F(GGEMSVoxelizedLocalCursor,
+       RejectedGlobalMovePreservesParticleAndCursor) {
+  test::GGEMSVoxelizedTestFixture const files;
+  auto world = World();
+  world.AddVolume(files.Import());
+  std::array<float, 6> const ray{-0.5e9F, -1.0e9F, -1.5e9F, 1, 0, 0};
+  CheckRejectedMove(world, ray);
 }
 
 TEST_F(GGEMSVoxelizedLocalCursor,
@@ -481,12 +490,15 @@ TEST_F(GGEMSVoxelizedLocalCursor,
   RecordProperty("air_intervals", air_intervals);
 }
 
-// A straight +X visit first sees the material plane at -2 mm and caches
-// box 2 ahead. Reversing there must enter box 3 behind the starting point.
-TEST_F(GGEMSVoxelizedLocalCursor, HybridTurnReplacesCachedEntry) {
-  std::array<std::uint16_t, 8> const labels{10, 10, 20, 20, 20, 20, 20, 20};
-  test::GGEMSVoxelizedTestFixture const files{
-    {8U, 1U, 1U}, "1 4 4", labels, "10 10 Water\n20 20 Air\n"};
+namespace {
+/*!
+ * \brief Checks relocation after a turn at the X = -2 mm material plane.
+ *
+ * The straight visit caches box 2 ahead. Reversing at the plane must enter
+ * box 3 behind the starting point.
+ * \param[in] files Grid with the material plane and the same outer support.
+ */
+auto CheckHybridTurn(test::GGEMSVoxelizedTestFixture const &files) -> void {
   auto grid = files.Import();
   auto world = World();
   world.AddVolume(grid);
@@ -536,4 +548,28 @@ TEST_F(GGEMSVoxelizedLocalCursor, HybridTurnReplacesCachedEntry) {
     EXPECT_NEAR(std::bit_cast<float>(result[offset + 5U]),
                 expected_x[index] * 1.0e9, world.GetNavigationTolerancePM());
   }
+}
+} // namespace
+
+TEST_F(GGEMSVoxelizedLocalCursor, HybridTurnReplacesCachedEntry) {
+  std::array<std::uint16_t, 8> const labels{10, 10, 20, 20, 20, 20, 20, 20};
+  test::GGEMSVoxelizedTestFixture const files{
+    {8U, 1U, 1U}, "1 4 4", labels, "10 10 Water\n20 20 Air\n"};
+  CheckHybridTurn(files);
+}
+
+TEST_F(GGEMSVoxelizedLocalCursor, PackedTurnAndRejectedMoveAtBlockSeam) {
+  // Same support and material plane at X = -2 mm, now between uniform blocks.
+  std::array<std::uint16_t, 16> const labels{10, 10, 10, 10, 20, 20, 20, 20,
+                                             20, 20, 20, 20, 20, 20, 20, 20};
+  test::GGEMSVoxelizedTestFixture const files{
+    {16U, 1U, 1U}, "0.5 4 4", labels, "10 10 Water\n20 20 Air\n"};
+  auto world = World();
+  world.AddVolume(files.Import());
+  auto const data = world.BuildVoxelizedDeviceData(std::array{1U, 2U});
+  ASSERT_EQ(data.records.size(), 1U);
+  ASSERT_EQ(data.records.front().material_label_offset, 1ULL << 63U);
+  ASSERT_EQ(data.material_labels.size(), 8U);
+  CheckRejectedMove(world, {-2.5e9F, 0, 0, 1, 0, 0});
+  CheckHybridTurn(files);
 }

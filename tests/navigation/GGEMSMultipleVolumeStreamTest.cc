@@ -574,20 +574,7 @@ auto CheckFixture(ocl::GGEMSOpenCLContext &context, cl::Program const &program,
   EXPECT_FLOAT_EQ(terminal.direction_z, source.axis_z_z);
 }
 
-// Both initialization and the per-Run workload planner read this setting.
-struct SingleWorker {
-  SingleWorker() : previous(ocl::GGEMSOpenCL::GetInstance().GetWorkerCount()) {
-    ocl::GGEMSOpenCL::GetInstance().SetWorkerCount(1U);
-  }
-  ~SingleWorker() { ocl::GGEMSOpenCL::GetInstance().SetWorkerCount(previous); }
-
-  SingleWorker(SingleWorker const &) = delete;
-  SingleWorker(SingleWorker &&) = delete;
-  auto operator=(SingleWorker const &) -> SingleWorker & = delete;
-  auto operator=(SingleWorker &&) -> SingleWorker & = delete;
-
-  std::uint32_t previous;
-};
+using ggems::test::SingleWorker;
 
 class GeometryWarningSink final : public LogSink {
 public:
@@ -1686,9 +1673,9 @@ TEST_F(GGEMSNavigationDeviceTest, HybridRefreshPublishesBetweenRuns) {
   SingleWorker const worker;
   constexpr std::int64_t y = 1LL << 35;
   constexpr std::int64_t mm = (1_mm).value;
-  std::array<std::uint16_t, 2> const labels{10U, 10U};
+  std::array<std::uint16_t, 4> const labels{10U, 10U, 10U, 10U};
   test::GGEMSVoxelizedTestFixture const files{
-    {2U, 1U, 1U}, "12 12 12", labels, "10 10 Water\n"};
+    {4U, 1U, 1U}, "6 12 12", labels, "10 10 Water\n"};
 
   for (bool retained : {false, true}) {
     SCOPED_TRACE(retained);
@@ -1737,6 +1724,9 @@ TEST_F(GGEMSNavigationDeviceTest, HybridRefreshPublishesBetweenRuns) {
     // Two occurrences, two priority records, one box pose and one target.
     ASSERT_EQ(bytes, 188U);
     auto const check_layout = [&](bool overlap) -> void {
+      auto const voxels = world->BuildVoxelizedVolumeRecords();
+      ASSERT_EQ(voxels.size(), 1U);
+      EXPECT_EQ(voxels.front().material_label_offset, 1ULL << 63U);
       auto const data = world->BuildAnalyticAuxiliaryBuffer();
       ASSERT_EQ(data.size(), bytes);
       constexpr auto offset =

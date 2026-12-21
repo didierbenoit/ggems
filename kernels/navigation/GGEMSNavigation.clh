@@ -92,7 +92,12 @@ typedef struct GGEMSVoxelCursor {
   /*! \brief FP32 global-addition residual; zero at a fresh grid visit. */
   float global_residual[3];
 
-  /*! \brief Current X-fastest index in the shared compact label field. */
+  /*!
+   * \brief Cached cell or block reference for the current grid.
+   *
+   * A dense cell or mixed tile stores its absolute ushort offset. A uniform
+   * block stores the resolved MaterialID with bit 63 set.
+   */
   ulong label_index;
 
 #ifdef GGEMS_HAS_PRIORITIES

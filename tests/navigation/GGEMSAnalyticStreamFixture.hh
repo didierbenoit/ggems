@@ -56,6 +56,7 @@
 #include "GGEMS/geometry/GGEMSWorldRecord.hh"
 #include "GGEMS/geometry/GGEMSWorld.hh"
 #include "GGEMS/observer/GGEMSObserverRecord.hh"
+#include "GGEMS/opencl/GGEMSOpenCL.hh"
 #include "GGEMS/opencl/GGEMSOpenCLCacheFingerprint.hh"
 #include "GGEMS/opencl/GGEMSOpenCLContext.hh"
 #include "GGEMS/opencl/GGEMSOpenCLExternal.hh"
@@ -82,6 +83,21 @@ using namespace ggems::core;
 inline constexpr std::size_t k_trace_stride{9U};
 inline constexpr std::size_t k_initial_owner_index{1U + (33U * k_trace_stride)};
 inline constexpr std::size_t k_trace_values{k_initial_owner_index + 3U};
+
+/*! \brief Sets one worker for initialization and each Run in a test. */
+struct SingleWorker {
+  SingleWorker() : previous(ocl::GGEMSOpenCL::GetInstance().GetWorkerCount()) {
+    ocl::GGEMSOpenCL::GetInstance().SetWorkerCount(1U);
+  }
+  ~SingleWorker() { ocl::GGEMSOpenCL::GetInstance().SetWorkerCount(previous); }
+
+  SingleWorker(SingleWorker const &) = delete;
+  SingleWorker(SingleWorker &&) = delete;
+  auto operator=(SingleWorker const &) -> SingleWorker & = delete;
+  auto operator=(SingleWorker &&) -> SingleWorker & = delete;
+
+  std::uint32_t previous;
+};
 
 /*! \brief Replaces one unique occurrence or throws. */
 inline auto ReplaceUnique(std::string &source, std::string const &before,

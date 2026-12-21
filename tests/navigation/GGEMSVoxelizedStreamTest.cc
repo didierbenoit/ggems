@@ -40,6 +40,7 @@
 #include <fstream>
 #include <ios>
 #include <limits>
+#include <memory>
 #include <numbers>
 #include <optional>
 #include <random>
@@ -57,6 +58,7 @@
 #include "GGEMSNavigationTestDevices.hh"
 #include "GGEMSOpenCLDeviceInventory.hh"
 #include "GGEMSVoxelizedTestFixture.hh"
+#include "GGEMS/GGEMSRun.hh"
 #include "GGEMS/geometry/GGEMSAnalyticOccurrenceRecord.hh"
 #include "GGEMS/geometry/GGEMSBox.hh"
 #include "GGEMS/geometry/GGEMSBoxPoseRecord.hh"
@@ -80,6 +82,7 @@
 #include "GGEMS/particles/GGEMSParticleState.hh"
 #include "GGEMS/particles/GGEMSParticleTypes.hh"
 #include "GGEMS/random/GGEMSRandom.hh"
+#include "GGEMS/sources/GGEMSSource.hh"
 #include "GGEMS/sources/GGEMSSourceRecord.hh"
 #include "GGEMS/units/GGEMSAngularUnits.hh"
 #include "GGEMS/units/GGEMSLengthUnits.hh"
@@ -109,12 +112,6 @@ struct Crossing {
   std::optional<std::uint32_t> faces;
 };
 
-/*! \brief Optional compact-label aliases for testing dense identity lookup. */
-struct PaletteAliases {
-  std::span<std::uint16_t const> labels;
-  std::span<std::uint32_t const> material_ids;
-};
-
 /*! \brief Creates a finite World with no material identity ambiguity. */
 auto World() -> geometry::GGEMSWorld {
   geometry::GGEMSWorld world;
@@ -126,7 +123,8 @@ auto World() -> geometry::GGEMSWorld {
 /*! \brief Runs the real production stream, capturing accepted transactions. */
 auto Trace(geometry::GGEMSWorld const &world, Ray const &ray,
            bool instrument = true, std::uint32_t boundary_limit = 0U,
-           PaletteAliases aliases = {}) -> test::StreamResult {
+           geometry::GGEMSVoxelizedSceneData const *prepared = nullptr)
+  -> test::StreamResult {
   auto const &start = ray.start;
   auto const &direction = ray.direction;
   std::vector<materials::GGEMSMaterial> media{world.GetMaterial()};
@@ -156,12 +154,10 @@ auto Trace(geometry::GGEMSWorld const &world, Ray const &ray,
     world.BuildAnalyticDeviceRecords(identities.subspan(1U, mesh_begin - 1U));
   auto const mesh_ids =
     identities.subspan(mesh_begin, palette_begin - mesh_begin);
-  auto voxel =
-    world.BuildVoxelizedDeviceData(identities.subspan(palette_begin));
-  if (!aliases.labels.empty()) {
-    voxel.material_labels.assign(aliases.labels.begin(), aliases.labels.end());
-    voxel.material_ids.assign(aliases.material_ids.begin(),
-                              aliases.material_ids.end());
+  geometry::GGEMSVoxelizedSceneData voxel;
+  if (prepared == nullptr) {
+    voxel = world.BuildVoxelizedDeviceData(identities.subspan(palette_begin));
+    prepared = &voxel;
   }
   auto const auxiliary = world.BuildAnalyticAuxiliaryBuffer(mesh_ids);
   auto record = world.BuildRecord();
@@ -197,7 +193,7 @@ auto Trace(geometry::GGEMSWorld const &world, Ray const &ray,
                                                production.GetBuildOptions())
                : production.GetProgramNative();
   return test::RunStream(context, program, random, record, std::span{analytic},
-                         source, nullptr, instrument, auxiliary, voxel);
+                         source, nullptr, instrument, auxiliary, *prepared);
 }
 
 /*! \brief Derives the finite World's independent terminal plane intersection.
@@ -369,7 +365,8 @@ auto CheckTrajectory(test::StreamResult const &result,
 auto Check(geometry::GGEMSWorld const &world, Vector const &start,
            Vector const &direction, std::span<Crossing const> crossings,
            std::uint32_t initial_owner = 0U,
-           std::uint32_t initial_material = 0U, PaletteAliases aliases = {})
+           std::uint32_t initial_material = 0U,
+           geometry::GGEMSVoxelizedSceneData const *prepared = nullptr)
   -> void {
   SCOPED_TRACE(std::format("origin=({}, {}, {}) mm, direction=({}, {}, {})",
                            start[0], start[1], start[2], direction[0],
@@ -378,7 +375,7 @@ auto Check(geometry::GGEMSWorld const &world, Vector const &start,
   Ray const ray{.start = start, .direction = direction};
   std::vector<Crossing> expected{crossings.begin(), crossings.end()};
   expected.push_back(WorldExit(world, ray));
-  auto const result = Trace(world, ray, true, 0U, aliases);
+  auto const result = Trace(world, ray, true, 0U, prepared);
   ASSERT_EQ(result.trace[0], expected.size()) << "accepted boundary count";
   CheckCompletion(result);
   auto const initial = test::k_initial_owner_index;
@@ -636,9 +633,14 @@ TEST_F(GGEMSVoxelizedStream,
   };
   auto world = World();
   world.AddVolume(files.Import());
-  // The importer deduplicates these materials. Explicit valid device aliases
-  // exercise palette resolution rather than accidentally comparing labels.
-  std::array<std::uint32_t, 8> const palette{1U, 1U, 1U, 1U, 1U, 1U, 1U, 1U};
+  // The importer interns Water and packs the grid. Supply a dense segment
+  // with three distinct local indices that all resolve to Water.
+  auto voxel = world.BuildVoxelizedDeviceData(std::array{1U});
+  ASSERT_EQ(voxel.records.size(), 1U);
+  ASSERT_EQ(voxel.records.front().material_label_offset, 1ULL << 63U);
+  voxel.records.front().material_label_offset = 0U;
+  voxel.material_labels.assign(labels.begin(), labels.end());
+  voxel.material_ids.assign(8U, 1U);
   std::array const crossings{
     Crossing{
       .parameter_mm = 2.5,
@@ -648,8 +650,7 @@ TEST_F(GGEMSVoxelizedStream,
       .faces = 2U,
     },
   };
-  Check(world, {-1, -0.5, -0.5}, {1, 0, 0}, crossings, 1U, 1U,
-        {.labels = labels, .material_ids = palette});
+  Check(world, {-1, -0.5, -0.5}, {1, 0, 0}, crossings, 1U, 1U, &voxel);
 }
 
 TEST_F(GGEMSVoxelizedStream,
@@ -1166,6 +1167,23 @@ constexpr std::uint32_t k_entry{2U};
 constexpr std::uint32_t k_exit{3U};
 constexpr std::uint32_t k_change{4U};
 
+/*!
+ * \brief Creates a central 2 mm Air gap between Water layers.
+ * \param[in] air_tail Changes the final block to Air at X = 2 mm.
+ * \return One uniform, one mixed and one uniform block in X order.
+ */
+auto LayeredGrid(bool air_tail = false) -> geometry::GGEMSVoxelizedVolume {
+  std::array<std::uint16_t, 12UZ * 4U * 4U> labels{};
+  for (std::size_t index = 0U; index < labels.size(); ++index) {
+    auto const x = index % 12U;
+    labels.at(index) =
+      (x == 5U || x == 6U || (air_tail && x >= 8U)) ? 20U : 10U;
+  }
+  GGEMSVoxelizedTestFixture const files{
+    {12U, 4U, 4U}, "1 1 1", labels, "10 10 Water\n20 20 Air\n"};
+  return files.Import();
+}
+
 /*! \brief Visible interface and medium immediately to its right along X. */
 struct Interface {
   double x;
@@ -1286,6 +1304,170 @@ auto MaterialGroup(Slab const &shape) -> unsigned {
   return 0U;
 }
 } // namespace
+
+TEST_F(GGEMSVoxelizedStream, PackedMaterialRunsInBothDirections) {
+  for (bool air_tail : {false, true}) {
+    SCOPED_TRACE(air_tail);
+    auto world = World();
+    world.AddVolume(LayeredGrid(air_tail));
+    auto voxel = world.BuildVoxelizedDeviceData(std::array{1U, 2U});
+    ASSERT_EQ(voxel.records.size(), 1U);
+    ASSERT_EQ(voxel.records.front().material_label_offset, 1ULL << 63U);
+    ASSERT_EQ(voxel.material_labels.size(), 70U);
+
+    // The seams at ±2 mm are invisible except where the Air tail starts.
+    for (double sign : {-1.0, 1.0}) {
+      auto const faces = sign > 0 ? 2U : 1U;
+      std::vector<Crossing> crossings;
+      if (air_tail && sign < 0) {
+        crossings.push_back({.parameter_mm = 3.5,
+                             .owner = 1U,
+                             .material = 1U,
+                             .event = k_change,
+                             .faces = faces});
+      }
+      crossings.push_back({.parameter_mm = 4.5,
+                           .owner = 1U,
+                           .material = 2U,
+                           .event = k_change,
+                           .faces = faces});
+      crossings.push_back({.parameter_mm = 6.5,
+                           .owner = 1U,
+                           .material = 1U,
+                           .event = k_change,
+                           .faces = faces});
+      if (air_tail && sign > 0) {
+        crossings.push_back({.parameter_mm = 7.5,
+                             .owner = 1U,
+                             .material = 2U,
+                             .event = k_change,
+                             .faces = faces});
+      }
+      crossings.push_back({.parameter_mm = 11.5,
+                           .owner = 0U,
+                           .material = 0U,
+                           .event = k_exit,
+                           .faces = faces});
+      Check(world, {-5.5 * sign, 0.5, 0.5}, {sign, 0, 0}, crossings, 1U,
+            air_tail && sign < 0 ? 2U : 1U, &voxel);
+
+      if (!air_tail && sign > 0) {
+        // A distinct index in the last uniform block still resolves to Water.
+        voxel.material_ids.push_back(1U);
+        voxel.material_labels.at(4) = 2U;
+        Check(world, {-5.5, 0.5, 0.5}, {1, 0, 0}, crossings, 1U, 1U, &voxel);
+      }
+    }
+  }
+}
+
+TEST_F(GGEMSVoxelizedStream, PackedCornerReachesOnlyFinalBlock) {
+  // The six side blocks are Air. Crossing all three block planes at zero
+  // reaches Water in the mixed block and only the next cell changes to Air.
+  std::array<std::uint16_t, 8UZ * 8U * 8U> labels{};
+  labels.fill(20U);
+  for (std::size_t z = 0U; z < 4U; ++z) {
+    for (std::size_t y = 0U; y < 4U; ++y) {
+      for (std::size_t x = 0U; x < 4U; ++x) {
+        labels.at(x + (8U * y) + (64U * z)) = 10U;
+      }
+    }
+  }
+  labels.at(4U + (8U * 4U) + (64U * 4U)) = 10U;
+  GGEMSVoxelizedTestFixture const files{
+    {8U, 8U, 8U}, "1 1 1", labels, "10 10 Water\n20 20 Air\n"};
+  auto world = World();
+  world.AddVolume(files.Import());
+  auto const voxel = world.BuildVoxelizedDeviceData(std::array{1U, 2U});
+  ASSERT_EQ(voxel.records.size(), 1U);
+  ASSERT_EQ(voxel.records.front().material_label_offset, 1ULL << 63U);
+  ASSERT_EQ(voxel.material_labels.size(), 80U);
+  for (double sign : {-1.0, 1.0}) {
+    auto const faces = sign > 0 ? 42U : 21U;
+    auto const start = -3.5 * sign;
+    std::array const crossings{
+      Crossing{3.5 + sign, 1U, sign > 0 ? 2U : 1U, k_change, faces},
+      Crossing{7.5, 0U, 0U, k_exit, faces},
+    };
+    Check(world, {start, start, start}, {sign, sign, sign}, crossings, 1U,
+          sign > 0 ? 1U : 2U, &voxel);
+  }
+}
+
+TEST_F(GGEMSHybridStream, PackedUniformBlockInterruptedByBox) {
+  auto world = World();
+  auto const grid = LayeredGrid();
+  world.AddVolume(grid);
+  geometry::GGEMSBox box;
+  box.SetSize(1_mm, 2_mm, 2_mm)
+    .SetPosition(geometry::MakePositionPM(-4'000'000'000LL, 0, 0))
+    .SetMaterial(materials::builtins::BuildBuiltInMaterial("Aluminum"))
+    .SetPriorityOver(grid);
+  world.AddVolume(box);
+  auto const voxel = world.BuildVoxelizedDeviceData(std::array{2U, 3U});
+  ASSERT_EQ(voxel.records.size(), 1U);
+  ASSERT_EQ(voxel.records.front().material_label_offset, 1ULL << 63U);
+
+  // Aluminum precedes Water and Air in the package. The box hides the
+  // X = -4 mm cell plane, then yields to Water in cell (2, 2, 2).
+  constexpr std::array crossings{
+    Crossing{1, 2U, 1U, k_entry, 1U},    Crossing{2, 1U, 2U, k_exit, 2U},
+    Crossing{4.5, 1U, 3U, k_change, 2U}, Crossing{6.5, 1U, 2U, k_change, 2U},
+    Crossing{11.5, 0U, 0U, k_exit, 2U},
+  };
+  Check(world, {-5.5, 0.5, 0.5}, {1, 0, 0}, crossings, 1U, 2U, &voxel);
+}
+
+TEST_F(GGEMSVoxelizedStream, PackedPoseRefreshKeepsSecondGrid) {
+  test::SingleWorker const worker;
+  constexpr std::int64_t mm = (1_mm).value;
+  auto first = LayeredGrid();
+  constexpr std::array<std::uint16_t, 2> labels{10U, 20U};
+  GGEMSVoxelizedTestFixture const files{
+    {2U, 1U, 1U}, "1 2 2", labels, "10 10 Aluminum\n20 20 Water\n"};
+  auto second = files.Import();
+  auto const place = [&](std::int64_t y) -> void {
+    first.SetPosition(geometry::MakePositionPM(-8 * mm, y, 0));
+    second.SetPosition(geometry::MakePositionPM(4 * mm, y, 0));
+  };
+  place(4 * mm);
+  auto world = std::make_shared<geometry::GGEMSWorld>(World());
+  world->AttachLiveVolume(first).AttachLiveVolume(second);
+  auto voxel = world->BuildVoxelizedDeviceData(std::array{1U, 2U, 3U, 1U});
+  ASSERT_EQ(voxel.material_labels.size(), 72U);
+
+  auto source = std::make_shared<sources::GGEMSSource>();
+  source->SetAnalytic()
+    .SetPrimaryCount(1U)
+    .SetEmittedParticleType(particles::GGEMSParticleType::Aionino)
+    .SetPositionPicoMeter(-16 * mm, mm / 2, mm / 2)
+    .SetDirection(1, 0, 0);
+  auto random = std::make_shared<random::GGEMSRandom>();
+  random->SetEngine("philox").SetSeed(31U);
+  GGEMSRun run;
+  run.SetRandom(random);
+  run.AddSource(source);
+  run.SetWorld(world);
+  ASSERT_NO_THROW(run.Initialize());
+  ASSERT_NO_THROW(run.Run());
+  place(0);
+  ASSERT_NO_THROW(run.UpdateGeometry());
+  ASSERT_NO_THROW(run.Run());
+
+  // Replay the refreshed poses with the original immutable label payload.
+  voxel.records = world->BuildVoxelizedVolumeRecords();
+  ASSERT_EQ(voxel.records.size(), 2U);
+  ASSERT_EQ(voxel.records.at(0).material_label_offset, 1ULL << 63U);
+  ASSERT_EQ(voxel.records.at(1).material_label_offset, 70U);
+  ASSERT_EQ(voxel.records.at(1).palette_offset, 2U);
+  constexpr std::array crossings{
+    Crossing{2, 1U, 1U, k_entry, 1U},  Crossing{7, 1U, 2U, k_change, 2U},
+    Crossing{9, 1U, 1U, k_change, 2U}, Crossing{14, 0U, 0U, k_exit, 2U},
+    Crossing{19, 2U, 3U, k_entry, 1U}, Crossing{20, 2U, 1U, k_change, 2U},
+    Crossing{21, 0U, 0U, k_exit, 2U},
+  };
+  Check(*world, {-16, 0.5, 0.5}, {1, 0, 0}, crossings, 0U, 0U, &voxel);
+}
 
 /*! \brief Checks visible ownership in both orders of every unordered pair. */
 TEST_F(GGEMSHybridStream, PairOrders) {

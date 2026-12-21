@@ -28,6 +28,7 @@
  * \author Didier BENOIT <didier.benoit@inserm.fr>
  */
 
+#include <algorithm>
 #include <array>
 #include <bit>
 #include <cstddef>
@@ -120,9 +121,14 @@ auto CheckResults(std::span<LocateCase const> cases,
   }
 }
 
-/*! \brief Executes the generic locator using normal host-published assets. */
+/*!
+ * \brief Executes the generic locator using normal host-published assets.
+ * \param[in] world Validated mixed scene.
+ * \param[in] cases Interior and exterior points with expected owners.
+ * \return Voxel records and payload uploaded for this probe.
+ */
 auto CheckLocate(GGEMSWorld const &world, std::span<LocateCase const> cases)
-  -> void {
+  -> GGEMSVoxelizedSceneData {
   auto &context = ggems::test::GetSelectedOpenCLContext();
   using Material = ggems::core::materials::GGEMSMaterial;
   std::vector<Material> materials{world.GetMaterial()};
@@ -182,6 +188,7 @@ auto CheckLocate(GGEMSWorld const &world, std::span<LocateCase const> cases)
   kernel.Run({cases.size()}, {1U});
   ggems::ocl::ReadSVMToHost(results_buffer, std::span{results});
   CheckResults(cases, results);
+  return voxel;
 }
 
 using GGEMSVoxelizedNavigation = GGEMSNavigationDeviceTest;
@@ -257,6 +264,89 @@ TEST_F(GGEMSVoxelizedNavigation, LocatesEveryAnisotropicCellInXFastOrder) {
     },
   };
   CheckLocate(world, cases);
+}
+
+TEST_F(GGEMSVoxelizedNavigation, LocatesPackedCellsAfterOddDensePrefix) {
+  std::array<std::uint16_t, 3> const prefix{0U, 1U, 0U};
+  GGEMSVoxelizedTestFixture const dense{
+    {3U, 1U, 1U}, "1 1 1", prefix, "0 0 Air\n1 1 Water\n"};
+  auto first = dense.Import();
+  first.SetPosition(MakePositionPM(-10'000'000'000LL, 0, 0));
+
+  // Distinct axis markers in the first block and in the clipped X=8 tile.
+  std::array<std::uint16_t, 225> labels{};
+  labels.at(1U) = 1U;
+  labels.at(2UZ * 9U) = 2U;
+  labels.at(3UZ * 45U) = 3U;
+  labels.at(3U + (3U * 9U) + (3U * 45U)) = 2U;
+  labels.at(8U + (2U * 9U) + 45U) = 1U;
+  labels.at(8U + 9U + (2U * 45U)) = 3U;
+  for (std::size_t z = 0U; z < 4U; ++z) {
+    labels.at(8U + (4U * 9U) + (z * 45U)) = 2U;
+  }
+  labels.back() = 3U;
+  GGEMSVoxelizedTestFixture const files{
+    {9U, 5U, 5U},
+    "1 1 1",
+    labels,
+    "0 0 Water\n1 1 Air\n2 2 Aluminum\n3 3 Carbon\n"};
+  auto const grid = files.Import();
+  auto world = MakeWorld();
+  world.AddVolume(first).AddVolume(grid);
+  ASSERT_NO_THROW(world.Validate());
+
+  // The dense prefix interns Air before Water. The second grid reverses them.
+  std::array<std::uint32_t, 4> const ids{2U, 1U, 3U, 4U};
+  std::array<LocateCase, 228> cases{{
+    {.position = {-11e9F, 0.0F, 0.0F},
+     .status = 0U,
+     .volume = 1U,
+     .material = 1U},
+    {.position = {-10e9F, 0.0F, 0.0F},
+     .status = 0U,
+     .volume = 1U,
+     .material = 2U},
+    {.position = {-9e9F, 0.0F, 0.0F},
+     .status = 0U,
+     .volume = 1U,
+     .material = 1U},
+  }};
+  for (std::size_t i = 0U; i < labels.size(); ++i) {
+    auto const x = static_cast<float>(i % 9U) - 4.0F;
+    auto const y = static_cast<float>((i / 9U) % 5U) - 2.0F;
+    auto const plane = i / 45U;
+    auto const z = static_cast<float>(plane) - 2.0F;
+    cases.at(prefix.size() + i) = {
+      .position = {x * 1e9F, y * 1e9F, z * 1e9F},
+      .status = 0U,
+      .volume = 2U,
+      .material = ids.at(labels.at(i)),
+    };
+  }
+  auto const scene = CheckLocate(world, cases);
+  ASSERT_EQ(scene.records.size(), 2U);
+  EXPECT_EQ(scene.records.at(0).material_label_offset, 0U);
+  EXPECT_EQ(scene.records.at(1).material_label_offset, (1ULL << 63U) | 3ULL);
+  EXPECT_EQ(scene.records.at(1).palette_offset, 2U);
+  std::array<std::uint32_t, 6> const palette{1U, 2U, 2U, 1U, 3U, 4U};
+  EXPECT_TRUE(std::ranges::equal(scene.material_ids, palette));
+  EXPECT_TRUE(std::ranges::equal(grid.GetMaterialLabels(), labels));
+
+  // Dense prefix, twelve low-word-first entries, then two zero-padded tiles.
+  std::vector<std::uint16_t> words{
+    0U, 1U, 0U, 0U, 0x8000U, 0U, 0U, 1U, 0x8000U, 0U, 0U, 0U, 0U, 2U,
+    0U, 0U, 0U, 0U, 0U,      0U, 0U, 0U, 0U,      0U, 0U, 3U, 0U,
+  };
+  auto const full = words.size();
+  auto const clipped = full + 64U;
+  words.resize(clipped + 64U);
+  words.at(full + 1U) = 1U;
+  words.at(full + 8U) = 2U;
+  words.at(full + 48U) = 3U;
+  words.at(full + 63U) = 2U;
+  words.at(clipped + 24U) = 1U;
+  words.at(clipped + 36U) = 3U;
+  EXPECT_EQ(scene.material_labels, words);
 }
 
 TEST_F(GGEMSVoxelizedNavigation,
@@ -515,6 +605,7 @@ TEST_F(GGEMSVoxelizedNavigation,
   using Record = GGEMSVoxelizedVolumeRecord;
   auto &context = ggems::test::GetSelectedOpenCLContext();
   std::array<Record, 2> records{};
+  records.front().material_label_offset = 0x8000'0001'0000'0001ULL;
   auto &second = records[1];
   second.dimension_x = 3U;
   second.dimension_y = 5U;
@@ -524,7 +615,7 @@ TEST_F(GGEMSVoxelizedNavigation,
   second.material_label_offset = 0x1'0000'0001ULL;
   second.pose.center_x_pm = -7.0F;
   second.spacing_z_pm = 11.0F;
-  std::array<std::uint64_t, 25> layout{};
+  std::array<std::uint64_t, 27> layout{};
   auto input = Upload(context, std::span<Record const>{records});
   auto output = Upload(context, std::span<std::uint64_t const>{layout});
   auto const &program =
@@ -541,7 +632,7 @@ TEST_F(GGEMSVoxelizedNavigation,
   kernel.SetArgSVMPointer(1U, output.GetData());
   kernel.Run({1U}, {1U});
   ggems::ocl::ReadSVMToHost(output, std::span{layout});
-  std::array<std::uint64_t, 25> const expected{
+  std::array<std::uint64_t, 27> const expected{
     sizeof(Record),
     alignof(Record),
     sizeof(Record),
@@ -567,6 +658,8 @@ TEST_F(GGEMSVoxelizedNavigation,
     0x1'0000'0001ULL,
     std::bit_cast<std::uint32_t>(-7.0F),
     std::bit_cast<std::uint32_t>(11.0F),
+    1ULL << 63U,
+    0x1'0000'0001ULL,
   };
   EXPECT_EQ(layout, expected);
 }

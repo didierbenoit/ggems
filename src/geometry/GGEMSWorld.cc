@@ -1495,11 +1495,111 @@ auto PackSiblingBVH(std::span<GGEMSAnalyticOccurrenceRecord const> occurrences,
       self(self, group.first(middle), left);
       self(self, group.subspan(middle), left + sizeof(node));
     }
+
     std::memcpy(data.data() + offset, &node, sizeof(node));
   };
+
   partition(partition, ids, root);
   std::memcpy(data.data() + id_offset, ids.data(), id_bytes);
 }
+
+/*! \brief Marks a block directory in a 64-bit label word offset. */
+constexpr std::uint64_t k_packed_grid{1ULL << 63U};
+
+/*! \brief Marks a mixed tile ordinal in a 32-bit block entry. */
+constexpr std::uint32_t k_mixed_block{1U << 31U};
+
+/*!
+ * \brief Classifies one clipped block by exact local material identity.
+ * \param[in] dimensions Grid dimensions in cells.
+ * \param[in] labels Dense X-fastest palette indices.
+ * \param[in] origin First cell of this block.
+ * \param[out] tile Zero-initialized tile receiving only in-grid labels.
+ * \return True when all real cells share one canonical palette index.
+ */
+auto ReadVoxelBlock(std::array<std::size_t, 3> const &dimensions,
+                    std::span<std::uint16_t const> labels,
+                    std::array<std::size_t, 3> const &origin,
+                    std::array<std::uint16_t, 64> &tile) -> bool {
+  auto const [nx, ny, nz] = dimensions;
+  auto const [x, y, z] = origin;
+  bool uniform = true;
+
+  for (std::size_t dz = 0U; dz < 4U && z + dz < nz; ++dz) {
+    for (std::size_t dy = 0U; dy < 4U && y + dy < ny; ++dy) {
+      auto const row = x + (nx * ((y + dy) + (ny * (z + dz))));
+      for (std::size_t dx = 0U; dx < 4U && x + dx < nx; ++dx) {
+        auto const label = labels[row + dx];
+        tile.at(dx + (4U * dy) + (16U * dz)) = label;
+        uniform = uniform && label == tile.front();
+      }
+    }
+  }
+
+  return uniform;
+}
+
+/*!
+ * \brief Sizes a grid at admission or writes its selected block layout.
+ * \param[in] volume Grid with immutable compact material labels.
+ * \param[out] output Empty for sizing, otherwise the planned packed segment.
+ * \return Stored word count, including dense fallback on ties or overflow.
+ * \throws core::GGEMSRecoverable If the grid exceeds its label storage.
+ */
+auto PackVoxelLabels(GGEMSVoxelizedVolume const &volume,
+                     std::span<std::uint16_t> output = {}) -> std::size_t {
+  auto const labels = volume.GetMaterialLabels();
+  auto const &dimensions = volume.GetDimensions();
+  auto const [nx, ny, nz] = dimensions;
+
+  // Positive dimensions come from import. Bound the full cell product before
+  // indexing. The block product is no larger, and each label occupies two
+  // bytes.
+  if (nx > labels.size() / ny || nx * ny > labels.size() / nz) {
+    throw core::GGEMSRecoverable("Voxel dimensions exceed the label payload.");
+  }
+
+  auto const bx = ((nx - 1U) >> 2U) + 1U;
+  auto const by = ((ny - 1U) >> 2U) + 1U;
+  auto const bz = ((nz - 1U) >> 2U) + 1U;
+  auto const blocks = bx * by * bz;
+  auto words = 2U * blocks;
+
+  if (words >= labels.size()) {
+    return labels.size();
+  }
+
+  std::uint32_t mixed = 0U;
+  for (std::size_t block = 0U; block < blocks; ++block) {
+    std::array const origin{4U * (block % bx), 4U * ((block / bx) % by),
+                            4U * (block / (bx * by))};
+    std::array<std::uint16_t, 64> tile{};
+    auto const uniform = ReadVoxelBlock(dimensions, labels, origin, tile);
+    std::uint32_t entry = tile.front();
+
+    if (!uniform) {
+      if (output.empty()) {
+        if (mixed == k_mixed_block || labels.size() - words <= tile.size()) {
+          return labels.size();
+        }
+      } else {
+        std::ranges::copy(tile, output.subspan(words).begin());
+      }
+
+      entry = k_mixed_block | mixed;
+      ++mixed;
+      words += tile.size();
+    }
+
+    if (!output.empty()) {
+      output[2U * block] = static_cast<std::uint16_t>(entry & 0xFFFFU);
+      output[(2U * block) + 1U] = static_cast<std::uint16_t>(entry >> 16U);
+    }
+  }
+
+  return words;
+}
+
 } // namespace
 
 GGEMSWorld::GGEMSWorld(std::string name) : name_(std::move(name)) {}
@@ -1509,7 +1609,7 @@ GGEMSWorld::GGEMSWorld(std::string name) : name_(std::move(name)) {}
 GGEMSWorld::GGEMSWorld(GGEMSWorld const &other)
     : name_(other.name_), half_extent_pm_(other.half_extent_pm_),
       material_(other.material_), volumes_(other.volumes_),
-      priorities_(other.priorities_),
+      voxel_layout_(other.voxel_layout_), priorities_(other.priorities_),
       repeater_recipes_(other.repeater_recipes_),
       authored_groups_(other.authored_groups_) {
   // A copy owns the resolved graph, never the original's attachment handles.
@@ -1543,6 +1643,7 @@ auto GGEMSWorld::operator=(GGEMSWorld &&other) -> GGEMSWorld & {
     half_extent_pm_ = other.half_extent_pm_;
     material_ = std::move(other.material_);
     volumes_ = std::move(other.volumes_);
+    voxel_layout_ = std::move(other.voxel_layout_);
     priorities_ = std::move(other.priorities_);
     repeater_recipes_ = std::move(other.repeater_recipes_);
     authored_groups_ = std::move(other.authored_groups_);
@@ -1761,7 +1862,33 @@ auto GGEMSWorld::AppendOccurrence(Occurrence occurrence, bool validate_scene)
     candidate.Validate();
   }
 
+  if (auto const *grid = candidate.GetVoxelizedVolume(volumes_.size())) {
+    auto const prefix =
+      voxel_layout_.empty() ? VoxelLayout{} : voxel_layout_.back();
+    auto const words = PackVoxelLabels(*grid);
+    auto const palette = grid->GetMaterials().size();
+    auto const word_limit = std::min<std::uint64_t>(
+      k_packed_grid - 1U, std::vector<std::uint16_t>{}.max_size());
+    auto const palette_limit =
+      std::min<std::size_t>(std::numeric_limits<std::uint32_t>::max(),
+                            std::vector<std::uint32_t>{}.max_size());
+
+    if (words > word_limit - prefix.label_end ||
+        palette > palette_limit - prefix.palette_end) {
+      throw core::GGEMSRecoverable(
+        "Voxel labels or palettes exceed the device domain.");
+    }
+
+    candidate.voxel_layout_.push_back({
+      .index = volumes_.size(),
+      .label_end = prefix.label_end + words,
+      .palette_end = prefix.palette_end + static_cast<std::uint32_t>(palette),
+      .packed = words < grid->GetMaterialLabels().size(),
+    });
+  }
+
   volumes_.push_back(std::move(candidate.volumes_.back()));
+  voxel_layout_.swap(candidate.voxel_layout_);
   priorities_.swap(candidate.priorities_);
 }
 
@@ -3684,39 +3811,31 @@ auto GGEMSWorld::BuildVoxelizedVolumeRecord(
 auto GGEMSWorld::BuildVoxelizedDeviceData(
   std::span<std::uint32_t const> palette_material_ids) const
   -> GGEMSVoxelizedSceneData {
-  std::size_t palette_size = 0U;
-  std::size_t label_count = 0U;
+  auto const layout =
+    voxel_layout_.empty() ? VoxelLayout{} : voxel_layout_.back();
 
-  for (std::size_t index = 0U; index < volumes_.size(); ++index) {
-    if (auto const *volume = GetVoxelizedVolume(index)) {
-      palette_size += volume->GetMaterials().size();
-      label_count += volume->GetMaterialLabels().size();
-    }
-  }
-
-  if (palette_material_ids.size() != palette_size ||
-      palette_size > std::numeric_limits<std::uint32_t>::max()) {
+  if (palette_material_ids.size() != layout.palette_end) {
     throw core::GGEMSRecoverable("Voxel palette Material identities do not fit "
                                  "the device palette domain.");
   }
 
   GGEMSVoxelizedSceneData data;
   data.records = BuildVoxelizedVolumeRecords();
-  data.material_labels.reserve(label_count);
+  data.material_labels.reserve(layout.label_end);
   data.material_ids.assign(palette_material_ids.begin(),
                            palette_material_ids.end());
 
-  for (std::size_t index = 0U; index < volumes_.size(); ++index) {
-    auto const *volume = GetVoxelizedVolume(index);
-
-    if (volume == nullptr) {
-      continue;
+  for (auto const &grid : voxel_layout_) {
+    auto const &volume = *GetVoxelizedVolume(grid.index);
+    if (grid.packed) {
+      auto const base = data.material_labels.size();
+      data.material_labels.resize(grid.label_end);
+      PackVoxelLabels(volume, std::span{data.material_labels}.subspan(base));
+    } else {
+      auto const labels = volume.GetMaterialLabels();
+      data.material_labels.insert(data.material_labels.end(), labels.begin(),
+                                  labels.end());
     }
-
-    auto const labels = volume->GetMaterialLabels();
-
-    data.material_labels.insert(data.material_labels.end(), labels.begin(),
-                                labels.end());
   }
 
   return data;
@@ -3727,17 +3846,16 @@ auto GGEMSWorld::BuildVoxelizedDeviceData(
 auto GGEMSWorld::BuildVoxelizedVolumeRecords() const
   -> std::vector<GGEMSVoxelizedVolumeRecord> {
   std::vector<GGEMSVoxelizedVolumeRecord> records;
+  records.reserve(voxel_layout_.size());
   std::uint64_t label_offset{};
   std::uint32_t palette_offset{};
 
-  for (std::size_t index = 0U; index < volumes_.size(); ++index) {
-    if (auto const *volume = GetVoxelizedVolume(index)) {
-      records.push_back(
-        BuildVoxelizedVolumeRecord(index, label_offset, palette_offset));
-      label_offset += volume->GetMaterialLabels().size();
-      palette_offset +=
-        static_cast<std::uint32_t>(volume->GetMaterials().size());
-    }
+  for (auto const &grid : voxel_layout_) {
+    auto const tag = grid.packed ? k_packed_grid : 0U;
+    records.push_back(BuildVoxelizedVolumeRecord(grid.index, label_offset | tag,
+                                                 palette_offset));
+    label_offset = grid.label_end;
+    palette_offset = grid.palette_end;
   }
 
   return records;

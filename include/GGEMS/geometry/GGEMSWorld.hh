@@ -85,8 +85,7 @@ struct GGEMSVoxelizedSceneData {
   /*! \brief Dense voxel records in physical occurrence insertion order. */
   std::vector<GGEMSVoxelizedVolumeRecord> records;
 
-  /*! \brief Concatenated X-fastest local palette indices, two bytes per cell.
-   */
+  /*! \brief Dense labels or block directories and mixed tiles, in words. */
   std::vector<std::uint16_t> material_labels;
 
   /*! \brief Concatenated local palettes mapped to dense scene MaterialIDs. */
@@ -754,7 +753,7 @@ public:
    * \brief Packs all voxel grids and their compact material fields.
    * \param[in] palette_material_ids Dense scene identities in voxel occurrence
    * and local-palette order, resolved by the normal Materials authority.
-   * \return Records, compact labels, and dense MaterialID palettes.
+   * \return Records, dense or packed labels, and dense MaterialID palettes.
    * \throws GGEMSRecoverable If the palette count or device index domain is
    * inconsistent, or a cell is unresolved under the existing FP32 profile.
    */
@@ -763,8 +762,8 @@ public:
     -> GGEMSVoxelizedSceneData;
 
   /*!
-   * \brief Packs grid poses with their existing label and palette offsets.
-   * \return Grid descriptors in voxel occurrence order.
+   * \brief Packs grid poses with the immutable device layout from admission.
+   * \return Grid descriptors in voxel occurrence order, including label modes.
    */
   [[nodiscard]] auto BuildVoxelizedVolumeRecords() const
     -> std::vector<GGEMSVoxelizedVolumeRecord>;
@@ -960,6 +959,24 @@ private:
 
   /*! \brief Owned occurrences in stable insertion/identity order. */
   std::vector<Occurrence> volumes_;
+
+  /*! \brief Immutable label and palette ranges for one admitted grid. */
+  struct VoxelLayout {
+    /*! \brief Zero-based index among all physical occurrences. */
+    std::size_t index;
+
+    /*! \brief Exclusive end in 16-bit words, without a mode bit. */
+    std::size_t label_end;
+
+    /*! \brief Exclusive end in dense MaterialIDs. */
+    std::uint32_t palette_end;
+
+    /*! \brief Whether the grid uses a block directory and mixed tiles. */
+    bool packed;
+  };
+
+  /*! \brief Device layouts in voxel occurrence order, independent of pose. */
+  std::vector<VoxelLayout> voxel_layout_;
 
   /*! \brief Sparse host adjacency for subtree entry and exit vertices. */
   std::vector<std::vector<std::size_t>> priorities_;
@@ -1160,7 +1177,7 @@ private:
   /*!
    * \brief Packs one posed grid using the shared automatic surface band.
    * \param[in] index Existing voxelized physical occurrence index.
-   * \param[in] label_offset Element offset in the compact label field.
+   * \param[in] label_offset Label word offset with the packed flag in bit 63.
    * \param[in] palette_offset Element offset in the scene MaterialID palettes.
    * \param[out] bounds Optional occurrence receiving padded global grid bounds.
    * \return Scalar grid record retaining its global physical VolumeID.

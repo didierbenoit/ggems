@@ -34,6 +34,9 @@
 
 #include "geometry/GGEMSBoxPoseRecord.clh"
 
+/*! \brief Selects a 4 x 4 x 4 block directory instead of dense cells. */
+#define GGEMS_VOXEL_PACKED_FLAG (1UL << 63U)
+
 /*! \brief Host-mirrored regular material grid (104 bytes, 8-byte alignment). */
 typedef struct GGEMSVoxelizedVolumeRecord {
   /*! \brief World-frame center and local-to-World axes. */
@@ -75,7 +78,14 @@ typedef struct GGEMSVoxelizedVolumeRecord {
   /*! \brief Element offset in the concatenated dense MaterialID palettes. */
   uint palette_offset;
 
-  /*! \brief Element offset in the concatenated X-fastest ushort labels. */
+  /*!
+   * \brief Base in ushort words with bit 63 set for packed grids.
+   *
+   * Dense labels, blocks and tile cells use X-fastest order. Each directory
+   * entry occupies two words, low word first. A clear bit 31 denotes a uniform
+   * local label in bits 0 through 15. A set bit 31 tags a zero-based tile
+   * ordinal in the remaining bits. The 64-word tiles follow the directory.
+   */
   ulong material_label_offset;
 } GGEMSVoxelizedVolumeRecord;
 
