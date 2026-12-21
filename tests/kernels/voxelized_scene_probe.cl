@@ -95,4 +95,6 @@ voxelized_abi_probe(__global GGEMSVoxelizedVolumeRecord const *records,
   layout[22] = records[1].material_label_offset;
   layout[23] = as_uint(records[1].pose.center_x_pm);
   layout[24] = as_uint(records[1].spacing_z_pm);
+  layout[25] = records[0].material_label_offset & GGEMS_VOXEL_PACKED_FLAG;
+  layout[26] = records[0].material_label_offset & ~GGEMS_VOXEL_PACKED_FLAG;
 }

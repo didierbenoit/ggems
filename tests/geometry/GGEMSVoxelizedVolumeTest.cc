@@ -502,6 +502,36 @@ TEST(GGEMSVoxelizedVolume, PacksMixedFamiliesWithoutRenumberingPhysicalIDs) {
   EXPECT_EQ(world.BuildRecord().voxelized_count, 2U);
 }
 
+TEST(GGEMSVoxelizedVolume, PacksOnlyStrictlySmallerUniformGrids) {
+  // Two display mappings of Water share one compact material. The clipped
+  // block contains only the final Air cell.
+  std::array<std::uint16_t, 5> const labels{10U, 20U, 10U, 20U, 30U};
+  auto constexpr mapping =
+    "10 10 Water Solid red_ruby\n20 20 Water Wireframe blue_pure\n30 30 Air\n";
+  GGEMSVoxelizedTestFixture const files{{5U, 1U, 1U}, "1 1 1", labels, mapping};
+  std::array<std::uint16_t, 2> const pair{30U, 30U};
+  GGEMSVoxelizedTestFixture const tie{{2U, 1U, 1U}, "1 1 1", pair, mapping};
+  auto const grid = files.Import();
+  auto second = tie.Import();
+  second.SetPosition(MakePositionPM(10'000'000'000LL, 0, 0));
+  auto world = MakeWorld();
+  world.AddVolume(grid).AddVolume(second);
+  ASSERT_NO_THROW(world.Validate());
+
+  std::array<std::uint32_t, 4> const palette{11U, 7U, 11U, 7U};
+  auto const scene = world.BuildVoxelizedDeviceData(palette);
+  ASSERT_EQ(scene.records.size(), 2U);
+  EXPECT_EQ(scene.records.at(0).material_label_offset, 1ULL << 63U);
+  EXPECT_EQ(scene.records.at(1).material_label_offset, 4U);
+  EXPECT_EQ(scene.records.at(1).palette_offset, 2U);
+  // Two uniform directory entries, then the two dense indices on a size tie.
+  std::array<std::uint16_t, 6> const words{0U, 0U, 1U, 0U, 1U, 1U};
+  EXPECT_TRUE(std::ranges::equal(scene.material_labels, words));
+  EXPECT_TRUE(std::ranges::equal(grid.GetLabels(), labels));
+  std::array<std::uint16_t, 5> const compact{0U, 0U, 0U, 0U, 1U};
+  EXPECT_TRUE(std::ranges::equal(grid.GetMaterialLabels(), compact));
+}
+
 TEST(GGEMSVoxelizedVolume, ScalarDeviceRecordHasExplicitOffsetsAndStride) {
   using Record = GGEMSVoxelizedVolumeRecord;
   EXPECT_TRUE(std::is_standard_layout_v<Record>);

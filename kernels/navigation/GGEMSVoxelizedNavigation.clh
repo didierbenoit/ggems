@@ -37,9 +37,53 @@
 #include "navigation/GGEMSNavigation.clh"
 
 /*!
- * \brief Reads the current cell's dense scene MaterialID.
+ * \brief Counts blocks per row, per plane and in the complete grid.
+ * \param[in] volume Placed grid with positive dimensions.
+ * \return X-fastest directory strides and total entry count.
+ */
+static inline ulong3
+GGEMS_VoxelizedBlockCounts(__global GGEMSVoxelizedVolumeRecord const *volume) {
+  ulong width = ((ulong)volume->dimension_x + 3UL) >> 2U;
+  ulong plane = width * (((ulong)volume->dimension_y + 3UL) >> 2U);
+
+  return (ulong3)(width, plane,
+                  plane * (((ulong)volume->dimension_z + 3UL) >> 2U));
+}
+
+/*!
+ * \brief Decodes the block containing the final in-grid cell.
+ * \param[in] volume Packed grid and palette offsets.
+ * \param[in] material_labels Directories and mixed tiles in ushort words.
+ * \param[in] material_palette Dense scene MaterialIDs.
+ * \param[in] counts Block counts per row, per plane and per grid.
+ * \param[in] cursor Located cell or final cell after a tied crossing.
+ * \return Tagged uniform MaterialID or absolute mixed tile base in words.
+ */
+static inline ulong
+GGEMS_VoxelizedBlock(__global GGEMSVoxelizedVolumeRecord const *volume,
+                     __global ushort const *material_labels,
+                     __global uint const *material_palette, ulong3 counts,
+                     GGEMSVoxelCursor const *cursor) {
+  ulong base = volume->material_label_offset & ~GGEMS_VOXEL_PACKED_FLAG;
+  ulong block = (cursor->cell[0] >> 2U) + counts.x * (cursor->cell[1] >> 2U) +
+                counts.y * (cursor->cell[2] >> 2U);
+
+  // An odd dense prefix guarantees only ushort alignment.
+  ushort2 words = vload2(0, material_labels + base + 2UL * block);
+  uint entry = (uint)words.x | ((uint)words.y << 16U);
+
+  if ((entry & 0x80000000U) != 0U) {
+    return base + 2UL * counts.z + 64UL * (entry & 0x7FFFFFFFU);
+  }
+
+  return GGEMS_VOXEL_PACKED_FLAG |
+         material_palette[volume->palette_offset + entry];
+}
+
+/*!
+ * \brief Resolves a dense cell, mixed tile cell or cached uniform material.
  * \param[in] volume Placed grid and shared-array offsets.
- * \param[in] material_labels Concatenated compact local labels.
+ * \param[in] material_labels Dense labels or packed directory and tiles.
  * \param[in] material_palette Concatenated dense scene MaterialID palettes.
  * \param[in] cursor Known current cell in this grid.
  * \return Exact dense scene MaterialID.
@@ -49,7 +93,19 @@ GGEMS_VoxelizedMaterial(__global GGEMSVoxelizedVolumeRecord const *volume,
                         __global ushort const *material_labels,
                         __global uint const *material_palette,
                         GGEMSVoxelCursor const *cursor) {
-  ushort label = material_labels[cursor->label_index];
+  ulong index = cursor->label_index;
+
+  if ((volume->material_label_offset & GGEMS_VOXEL_PACKED_FLAG) != 0UL) {
+    if ((index & GGEMS_VOXEL_PACKED_FLAG) != 0UL) {
+      return (uint)index;
+    }
+
+    index += (cursor->cell[0] & 3U) + 4U * (cursor->cell[1] & 3U) +
+             16U * (cursor->cell[2] & 3U);
+  }
+
+  ushort label = material_labels[index];
+
   return material_palette[volume->palette_offset + (uint)label];
 }
 
@@ -61,12 +117,14 @@ GGEMS_VoxelizedMaterial(__global GGEMSVoxelizedVolumeRecord const *volume,
  * cell; a fresh tangential location uses the upper half-open cell. No
  * coordinate is displaced. The caller assigns the selected dense record_index.
  * \param[in] volume Immutable placed grid and shared-array offsets.
- * \param[in] material_labels Concatenated X-fastest compact local labels.
+ * \param[in] material_labels Dense labels or packed directory and tiles.
  * \param[in] material_palette Concatenated dense scene MaterialID palettes.
  * \param[in] position Global FP32 position already validated against World.
  * \param[in] direction Actual stored direction for the shared rigid transform.
  * \param[out] owner Packed VolumeID/MaterialID, or World outside this grid.
  * \param[out] cursor Local ray, current cell/index, and cached stepping data.
+ * Hybrid arbitration may pass null to classify just the support before
+ * choosing the single palette to decode.
  * \return Resolved, or unresolved for unrepresentable local arithmetic.
  */
 static inline uint GGEMS_VoxelizedLocate(
@@ -80,7 +138,14 @@ static inline uint GGEMS_VoxelizedLocate(
                     &local_direction);
 
   *owner = ((ulong)GGEMS_VOLUME_ID_WORLD << 32U) | GGEMS_MATERIAL_ID_WORLD;
+#ifdef GGEMS_HAS_PRIORITIES
+  if (cursor != 0) {
+    cursor->record_index = GGEMS_VOXEL_CURSOR_INVALID;
+    cursor->entry_id = GGEMS_VOXEL_CURSOR_INVALID;
+  }
+#else
   cursor->record_index = GGEMS_VOXEL_CURSOR_INVALID;
+#endif
 
   float coordinates[3] = {local_position.x, local_position.y, local_position.z};
 
@@ -141,6 +206,13 @@ static inline uint GGEMS_VoxelizedLocate(
     }
   }
 
+#ifdef GGEMS_HAS_PRIORITIES
+  if (cursor == 0) {
+    *owner = (ulong)volume->volume_id << 32U;
+    return GGEMS_NAVIGATION_RESOLVED;
+  }
+#endif
+
   for (uint axis = 0U; axis < 3U; ++axis) {
     float coordinate = (coordinates[axis] + half_extent[axis]) / spacing[axis];
     float index = floor(coordinate);
@@ -163,11 +235,17 @@ static inline uint GGEMS_VoxelizedLocate(
       components[axis] == 0.0F ? 0.0F : 1.0F / components[axis];
   }
 
-  ulong stride_z = (ulong)volume->dimension_x * (ulong)volume->dimension_y;
-
-  cursor->label_index = volume->material_label_offset + (ulong)cursor->cell[0] +
-                        (ulong)volume->dimension_x * (ulong)cursor->cell[1] +
-                        stride_z * (ulong)cursor->cell[2];
+  if ((volume->material_label_offset & GGEMS_VOXEL_PACKED_FLAG) != 0UL) {
+    cursor->label_index =
+      GGEMS_VoxelizedBlock(volume, material_labels, material_palette,
+                           GGEMS_VoxelizedBlockCounts(volume), cursor);
+  } else {
+    ulong stride_z = (ulong)volume->dimension_x * (ulong)volume->dimension_y;
+    cursor->label_index = volume->material_label_offset +
+                          (ulong)cursor->cell[0] +
+                          (ulong)volume->dimension_x * (ulong)cursor->cell[1] +
+                          stride_z * (ulong)cursor->cell[2];
+  }
 
   *owner =
     ((ulong)volume->volume_id << 32U) |
@@ -262,13 +340,15 @@ GGEMS_VoxelizedFindEntry(__global GGEMSVoxelizedVolumeRecord const *volume,
  * or relocation on this path. All plane parameters use the same local query
  * anchor. The volume band groups parameters whose separation is at most
  * tolerance/max(abs(local_direction)); all crossed axes advance before the
- * entered cell's exact dense MaterialID is read. Monotone cell indices bound
- * the work by the remaining grid planes, without an iteration limit.
+ * entered cell's exact dense MaterialID is resolved. Monotone cell indices
+ * bound the work by the remaining grid planes, without an iteration limit.
  * \param[in] volume Current grid.
  * \param[in] material_labels Compact label field.
  * \param[in] material_palette Dense scene palettes.
  * \param[in,out] cursor Local departure state, proposed arrival on success.
- * \param[out] result Material-change or outer-exit witness.
+ * \param[in,out] result Material change or outer exit. In a priority scene
+ * the caller supplies the nearest competing entry as an upper bound.
+ * Stop before decoding a masked cell, even inside a uniform material run.
  * \return Resolved, or unresolved for invalid/nonprogressing plane arithmetic.
  */
 static inline uint GGEMS_VoxelizedFindBoundary(
@@ -317,6 +397,12 @@ static inline uint GGEMS_VoxelizedFindBoundary(
 
   uint arrival_material = departure_material;
 
+  uint packed =
+    (volume->material_label_offset & GGEMS_VOXEL_PACKED_FLAG) != 0UL;
+
+  ulong3 counts =
+    packed != 0U ? GGEMS_VoxelizedBlockCounts(volume) : (ulong3)(0UL);
+
   ulong strides[3] = {1UL, (ulong)dimensions[0],
                       (ulong)dimensions[0] * (ulong)dimensions[1]};
 
@@ -324,7 +410,13 @@ static inline uint GGEMS_VoxelizedFindBoundary(
   uint exits = 0U;
 
   for (;;) {
+#ifdef GGEMS_HAS_PRIORITIES
+    if (parameter - result->parameter > band) {
+      return GGEMS_NAVIGATION_RESOLVED;
+    }
+#endif
     faces = 0U;
+    uint changed = 0U;
 
     for (uint axis = 0U; axis < 3U; ++axis) {
       if (cursor->inverse_direction[axis] == 0.0F ||
@@ -332,6 +424,7 @@ static inline uint GGEMS_VoxelizedFindBoundary(
         continue;
       }
 
+      uint previous = cursor->cell[axis];
       uint positive = cursor->inverse_direction[axis] > 0.0F;
       faces |= 1U << (2U * axis + positive);
 
@@ -343,17 +436,34 @@ static inline uint GGEMS_VoxelizedFindBoundary(
       } else {
         --cursor->cell[axis];
       }
+
+      changed |= previous ^ cursor->cell[axis];
     }
 
     if (exits != 0U) {
       break;
     }
 
-    for (uint axis = 0U; axis < 3U; ++axis) {
-      if ((faces & (1U << (2U * axis))) != 0U) {
-        cursor->label_index -= strides[axis];
-      } else if ((faces & (2U << (2U * axis))) != 0U) {
-        cursor->label_index += strides[axis];
+#ifdef GGEMS_HAS_PRIORITIES
+    // A coincident outer exit above retains its departure witness.
+    if (result->parameter - parameter <= band) {
+      return GGEMS_NAVIGATION_RESOLVED;
+    }
+#endif
+
+    if (packed != 0U) {
+      // A one-cell step flips bit 2 exactly when it crosses a block face.
+      if ((changed & 4U) != 0U) {
+        cursor->label_index = GGEMS_VoxelizedBlock(
+          volume, material_labels, material_palette, counts, cursor);
+      }
+    } else {
+      for (uint axis = 0U; axis < 3U; ++axis) {
+        if ((faces & (1U << (2U * axis))) != 0U) {
+          cursor->label_index -= strides[axis];
+        } else if ((faces & (2U << (2U * axis))) != 0U) {
+          cursor->label_index += strides[axis];
+        }
       }
     }
 

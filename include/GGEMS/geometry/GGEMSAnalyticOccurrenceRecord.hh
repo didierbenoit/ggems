@@ -43,7 +43,7 @@ enum class GGEMSOccurrenceFamily : std::uint32_t {
 
 /*!
  * \brief Stores hierarchy links, family references, and World-space
- * bounds for analytical and mesh placements.
+ * bounds for analytical, mesh and hybrid grid placements.
  *
  * Multi-occurrence, voxelized, and mesh scene auxiliary buffers begin with
  * occurrence_count descriptors. Physical VolumeID is the descriptor index
@@ -74,10 +74,10 @@ struct GGEMSAnalyticOccurrenceRecord {
   /*! \brief Physical geometry family selected by record_index. */
   GGEMSOccurrenceFamily family{GGEMSOccurrenceFamily::Analytic};
 
-  /*! \brief Inclusive non-grid lower corner in global FP32 pm. */
+  /*! \brief Inclusive support lower corner in global FP32 pm. */
   std::array<float, 3U> minimum_pm{};
 
-  /*! \brief Inclusive non-grid upper corner in global FP32 pm. */
+  /*! \brief Inclusive support upper corner in global FP32 pm. */
   std::array<float, 3U> maximum_pm{};
 
   /*!
@@ -85,6 +85,31 @@ struct GGEMSAnalyticOccurrenceRecord {
    * Zero selects direct sibling traversal.
    */
   std::uint32_t sibling_bvh_offset{0};
+};
+
+/*!
+ * \brief Selects a shared priority list for one physical placement.
+ *
+ * In hybrid scenes a parallel array of these records immediately follows
+ * the occurrence descriptors. The immutable lists contain sorted target
+ * group IDs. The active count and ancestor scan mask depend on the pose.
+ */
+struct GGEMSPriorityRecord {
+  /*! \brief Nearest targeted ancestor's VolumeID, including self, or zero. */
+  std::uint32_t target_id{0};
+
+  /*! \brief Absolute auxiliary byte offset of the list, zero if absent. */
+  std::uint32_t list_offset{0};
+
+  /*! \brief List length in uint32 entries, zero if all targets are disjoint. */
+  std::uint32_t active_count{0};
+
+  /*!
+   * \brief Bit zero requests a sibling scan, then one bit per parent up to
+   * World. A clear bit rules out an interruption at that level. Daughters
+   * are independent of this mask.
+   */
+  std::uint32_t ancestor_scan_mask{0};
 };
 
 /*! \brief Bounds a partition of analytical and mesh siblings. */

@@ -52,10 +52,27 @@ void BindRun(py::module_ &module) {
     .def("run", &ggems::core::GGEMSRun::Run,
          py::call_guard<py::gil_scoped_release>())
 
-    .def("initialize", &ggems::core::GGEMSRun::Initialize)
+    .def("initialize", &ggems::core::GGEMSRun::Initialize,
+         R"doc(Initialize the completed scene and freeze its structure.
+
+The retained World supplies all placements and priority declarations
+captured before this call, including those added after set_world().
+
+Geometry warnings group overlapping sibling bounds by authored pair when
+no priority orders the pair. Check the placements before running. A warning
+grants no precedence. Navigation may miss a boundary or fail to resolve an
+owner. See GGEMSWorld for examples of how to order intentional overlaps.
+)doc")
 
     .def("update_geometry", &ggems::core::GGEMSRun::UpdateGeometry,
-         "Validate and upload the attached poses between runs.")
+         R"doc(Validate and upload the attached poses between runs.
+
+Pose and OBJ component changes refresh overlap warnings. Unchanged placements
+produce no repeat warnings. Priorities remain fixed, even for volumes that
+were disjoint at initialization. Validation failure preserves the previous
+geometry. After an incomplete upload, update_geometry() must succeed before
+the next run().
+)doc")
 
     .def("set_random", &ggems::core::GGEMSRun::SetRandom, py::arg("random"))
 
@@ -64,7 +81,12 @@ void BindRun(py::module_ &module) {
     .def("set_observer", &ggems::core::GGEMSRun::SetObserver,
          py::arg("observer"))
 
-    .def("set_world", &ggems::core::GGEMSRun::SetWorld, py::arg("world"))
+    .def("set_world", &ggems::core::GGEMSRun::SetWorld, py::arg("world"),
+         R"doc(Validate and retain this World, including any priority relations.
+
+Finish authoring before initialize(). Each higher volume must carry its
+priority declaration before it is added or repeated.
+)doc")
 
     .def(
       "set_time",

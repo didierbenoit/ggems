@@ -458,8 +458,8 @@ TEST_F(GGEMSNavigationDeviceTest, WorldOwnsTheBoxAndRejectsInvalidAuthoring) {
     EXPECT_THROW(run.Run(), ggems::core::GGEMSRecoverable);
   }
   {
-    // Multiple disjoint Boxes are admitted; overlapping sibling interiors are
-    // not.
+    // Independent boxes may coincide. Admission assigns no priority.
+    // Run reports potential conflicts when it publishes the geometry.
     auto valid = MakeWorld();
     auto second = MakeBox();
     second.SetPosition(MakePositionPM(-40'000'000'000LL, 40'000'000'000LL, 0));
@@ -468,7 +468,9 @@ TEST_F(GGEMSNavigationDeviceTest, WorldOwnsTheBoxAndRejectsInvalidAuthoring) {
     EXPECT_NO_THROW(valid.Validate());
     auto overlap = MakeWorld();
     overlap.AddVolume(MakeBox()).AddVolume(MakeBox());
-    EXPECT_THROW(overlap.Validate(), ggems::core::GGEMSRecoverable);
+    EXPECT_NO_THROW(overlap.Validate());
+    EXPECT_EQ(overlap.GetVolumeCount(), 2U);
+    EXPECT_FALSE(overlap.HasPriorities());
   }
   {
     // Same Material as the World still gives a distinct physical volume: the

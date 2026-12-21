@@ -47,6 +47,31 @@ if(NOT GTest_FOUND)
     GIT_SHALLOW TRUE)
 
   FetchContent_MakeAvailable(googletest)
+
+  # GoogleTest includes -Winline in its strict flags for IntelLLVM, but icpx
+  # does not support it. Keep the remaining COMPILE_FLAGS text intact.
+  if(CMAKE_SYSTEM_NAME STREQUAL "Linux"
+     AND CMAKE_CXX_COMPILER_ID STREQUAL "IntelLLVM"
+     AND CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "GNU")
+    foreach(gtest_target IN ITEMS gtest gtest_main)
+      if(NOT TARGET "${gtest_target}")
+        continue()
+      endif()
+      get_target_property(gtest_alias "${gtest_target}" ALIASED_TARGET)
+      get_target_property(gtest_imported "${gtest_target}" IMPORTED)
+      if(gtest_alias OR gtest_imported)
+        continue()
+      endif()
+
+      get_target_property(gtest_flags "${gtest_target}" COMPILE_FLAGS)
+      if(gtest_flags MATCHES "(^|[ \t])-Winline([ \t]|$)")
+        string(REGEX REPLACE "(^|[ \t])-Winline([ \t]|$)" "\\1\\2" gtest_flags
+                             "${gtest_flags}")
+        set_property(
+          TARGET "${gtest_target}" PROPERTY COMPILE_FLAGS "${gtest_flags}")
+      endif()
+    endforeach()
+  endif()
 endif()
 
 # ==============================================================================

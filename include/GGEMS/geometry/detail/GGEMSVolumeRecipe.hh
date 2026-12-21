@@ -44,6 +44,7 @@
 #include "GGEMS/geometry/GGEMSTrd.hh"
 #include "GGEMS/geometry/GGEMSTrap.hh"
 #include "GGEMS/geometry/GGEMSVolumeAuthoring.hh"
+#include "GGEMS/geometry/GGEMSRigidPose.hh"
 #include "GGEMS/geometry/GGEMSGeometryTypes.hh"
 #include "GGEMS/units/GGEMSLengthUnits.hh"
 
@@ -57,6 +58,9 @@ struct GGEMSAuthoredVolume {
 
   /*! \brief Complete value with immutable captured child descriptions. */
   Volume volume;
+
+  /*! \brief Source and declarations captured before copying the child. */
+  GGEMSVolumePriority priority;
 };
 
 /*! \brief Describes a finite group of roots sharing one captured subtree. */

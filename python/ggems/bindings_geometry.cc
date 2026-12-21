@@ -34,6 +34,7 @@
 #include <string>
 #include <string_view>
 #include <memory>
+#include <variant>
 #include <vector>
 
 // Keep Python C API inclusion behind pybind11's Windows Debug boundary.
@@ -290,9 +291,10 @@ auto BindAttachments(
       },
       R"doc(Capture a configured volume and its current subtree by value.
 
-Detached mothers own the captured description. Later changes to the source child
-never update that copy. A detached mother may be translated or rotated before
-or after adding children, until its own value is captured by its parent.
+Declare volume.set_priority_over(lower) before this call, even for a detached
+mother. Later changes to the source child never update a captured copy.
+A detached mother may be translated or rotated before or after adding
+children, until its own value is captured by its parent.
 Position and rotation are parent-local; physical depth is at most four below
 World. Physical IDs are assigned internally.
 
@@ -352,11 +354,11 @@ World using the mother's current pose. Repeated source objects never
 become live handles for individual occurrences. Direct self-use and reuse of a
 source registered in a live World are rejected.
 
-World expansion requires configured size and material. Existing depth, capacity,
-FP32, containment, and overlap admission apply atomically to the expanded batch.
-Bounded overlap checks do not prove arbitrary geometry overlap-free. Initial
-expansion uses ordinary occurrences and linear device candidate scans; this is
-not a scalable accelerator for large repeated scenes.
+World expansion requires configured size and material. Depth, capacity, FP32,
+and containment checks apply atomically to the expanded batch.
+Declare priorities before this call. Each copy inherits the source subtree's
+declarations. Detected penetration between copies rejects the entire line,
+regardless of priority. Verify the pitch because overlap checks are bounded.
 
 Args:
     volume: Complete analytical reference volume and captured descendants.
@@ -405,10 +407,10 @@ not become live occurrence handles. Self-use and reuse of a source registered
 in a live World are rejected.
 
 World expansion requires configured size and material and admits the complete
-batch atomically under existing depth, capacity, FP32, containment, and overlap
-rules. Bounded overlap sampling is not a complete geometric proof. Expansion
-materializes ordinary occurrences with linear device candidate scans; it does
-not provide large-scene spatial acceleration.
+batch atomically under existing depth, capacity, FP32, and containment rules.
+Declare priorities before this call. Each copy inherits the source subtree's
+declarations. Detected penetration between copies rejects the entire array,
+regardless of priority. Verify each pitch because overlap checks are bounded.
 
 Args:
     volume: Complete analytical reference volume and captured descendants.
@@ -446,11 +448,13 @@ World using the mother's current pose. Repeated sources are not handles
 for individual occurrences. Direct self-use and reuse of a source registered in
 a live World are rejected.
 
-World expansion requires configured size and material. Existing depth, capacity,
-FP32, containment, and overlap admission apply atomically to the expanded batch.
-Bounded overlap checks are not an exhaustive geometric proof. Expansion uses
-ordinary physical VolumeIDs, including separate IDs for equal materials, and
-linear device candidate scans. Large-scene acceleration is not implemented.
+World expansion requires configured size and material. Depth, capacity, FP32,
+and containment checks apply atomically to the expanded batch.
+Declare priorities before this call. Each copy inherits the source subtree's
+declarations. Copies have distinct VolumeIDs. Detected penetration between
+copies rejects the entire ring, regardless of priority. Rotated copies can
+have overlapping bounds despite a gap. Verify the spacing because overlap
+checks are bounded.
 
 Args:
     volume: Complete analytical reference volume and captured descendants.
@@ -1149,7 +1153,7 @@ The material becomes registered as used by the scene. Return this solid.
         py::arg("name"), py::return_value_policy::reference_internal);
 
   // === === ===
-  py::class_<GGEMSMesh, std::shared_ptr<GGEMSMesh>>(
+  py::class_<GGEMSMesh, std::shared_ptr<GGEMSMesh>> mesh_binding(
     module, "GGEMSMesh",
     R"doc(Import triangle OBJ or binary/ASCII STL for host mesh authoring.
 
@@ -1168,7 +1172,8 @@ Physical input must enclose outward-oriented material and have no self-intersect
 
 Construct with (path, unit=...) or (name, path, unit=...). The name is optional
 display metadata; argument order is never guessed from file existence.
-)doc")
+    )doc");
+  mesh_binding
     .def(py::init<std::filesystem::path const &, std::string_view>(),
          py::arg("path"), py::kw_only(), py::arg("unit") = "mm")
 
@@ -1244,9 +1249,10 @@ argument and returns this mesh for chaining.
          py::return_value_policy::reference_internal);
 
   // === === ===
-  py::class_<GGEMSVoxelizedVolume, std::shared_ptr<GGEMSVoxelizedVolume>>(
-    module, "GGEMSVoxelizedVolume",
-    R"doc(Import one host voxelized volume from MetaImage and material files.
+  py::class_<GGEMSVoxelizedVolume, std::shared_ptr<GGEMSVoxelizedVolume>>
+    voxel_binding(
+      module, "GGEMSVoxelizedVolume",
+      R"doc(Import one host voxelized volume from MetaImage and material files.
 
 The external RAW payload is little-endian MET_USHORT with X varying fastest.
 Its path is relative to the MHD file. The material file maps original labels
@@ -1262,7 +1268,8 @@ without changing its physical identity or imported data.
 Construct with (mhd, materials) when unnamed, or (name, mhd, materials) when
 named. Keyword arguments use those same names; argument order is never guessed
 from file contents or existence.
-)doc")
+    )doc");
+  voxel_binding
     .def(
       py::init<std::filesystem::path const &, std::filesystem::path const &>(),
       py::arg("mhd"), py::arg("materials"))
@@ -1321,7 +1328,7 @@ for terminal output. Return this volume for chaining.
 
 The World is an axis-aligned box centered on the global origin. It owns the
 physical volumes added with add_volume() and is attached to a run with
-GGEMSRun.set_world(), which retains the World and checks the completed scene.
+GGEMSRun.set_world(), which validates and retains the current World.
 Sizes are converted once to the integer picometer lattice; each full size
 must be an even number of picometers.
 
@@ -1342,14 +1349,27 @@ mother.add_volume(child) extends the original live World using the stored mother
 pose. Descendant sources captured bottom-up and repeater sources have no live
 occurrence handle. Call run.update_geometry() between runs to publish live pose edits.
 
-All World attachments and repeater batches require configured size and material;
-every attachment is atomic, including a single leaf. Invalid geometry is
-rejected without publishing a partial batch. Children must fit parent and World
-support; sibling interiors must be disjoint. Gaps and surface contact are
-allowed subject to existing FP32 admission. Bounded geometric samples reject
-detected violations but are not an exhaustive overlap proof. Sub-band gaps may
-behave as contact. Expanded repeaters use the existing ordinary OpenCL path;
-they do not provide large-scene spatial acceleration.
+Configure World size and material before attachment. Each attachment or batch
+is atomic. Every volume must fit inside its parent and the World. Priority
+cannot waive containment or allow penetration between copies of one repeater
+expansion. Surface contact is legal. Gaps within the FP32 surface bands may
+behave as contact.
+
+When initialize() or update_geometry() publishes new placements, GGEMS warns
+if independent siblings have overlapping axis-aligned bounding boxes and no
+direct, inherited, or transitive priority orders the pair. This includes
+meshes and grids, even when only air cells overlap. Bounds that merely touch
+produce no warning.
+You must verify the scene because physical intersection checks are bounded.
+Correct misplaced volumes and order intentional overlaps. Without priority,
+navigation may miss a boundary or report an ambiguous owner.
+
+Attach the lower target first. Configure the higher subtree while detached and
+call higher.set_priority_over(lower) before its first capture by add_volume()
+or either repeater, even on a detached mother. Finish the scene before
+initialization. Navigation follows the highest-priority physical owner in
+the overlap and skips hidden boundaries. On exit it resolves the owner
+ahead, including the current cell of an underlying grid.
 
 Configuration methods return the same object, so calls can be chained.
 
@@ -1361,6 +1381,35 @@ Example:
     mother.set_position(10.0, 0.0, 0.0, "mm")
     world.add_volume(mother)
     run.set_world(world)
+
+For configured objects in a separate World, place the block at a nonzero
+radius with a crystal that fits inside. Each of the eight blocks and all its
+descendants take priority over the grid, including its air cells.
+
+    world.add_volume(xcat)
+    block.add_volume(crystal)
+    block.set_priority_over(xcat)
+    world.circular_repeater(block, count=8, axis="Z")
+    run.set_world(world)
+
+Even a grid entirely inside a hollow gantry's bore can trigger a warning
+because their bounding boxes overlap. With the following declaration the
+gantry wall and its descendants take priority wherever they intersect the
+grid. The grid remains visible in the bore.
+
+    world.add_volume(xcat)
+    gantry.set_priority_over(xcat)
+    world.add_volume(gantry)
+    run.set_world(world)
+
+In another configured World, declare each link before attaching its source.
+The implant also outranks the patient wherever they overlap outside the tumor.
+
+    world.add_volume(patient)
+    tumor.set_priority_over(patient)
+    world.add_volume(tumor)
+    implant.set_priority_over(tumor)
+    world.add_volume(implant)
 )doc")
       .def(
         py::init<std::string>(), py::arg("name") = "",
@@ -1444,6 +1493,60 @@ Returns:
   bind_color(polyhedra_binding);
 
   // === === ===
+  using PriorityTarget =
+    std::variant<GGEMSBox const *, GGEMSSphere const *, GGEMSTubs const *,
+                 GGEMSEllipsoid const *, GGEMSTrd const *, GGEMSTrap const *,
+                 GGEMSCons const *, GGEMSPolyhedra const *, GGEMSMesh const *,
+                 GGEMSVoxelizedVolume const *>;
+  auto const bind_priority =
+    []<typename Shape>(
+      py::class_<Shape, std::shared_ptr<Shape>> &binding) -> void {
+    binding.def(
+      "set_priority_over",
+      [](Shape &higher, PriorityTarget const &lower) -> Shape & {
+        return std::visit(
+          [&](auto const *target) -> Shape & {
+            return higher.SetPriorityOver(*target);
+          },
+          lower);
+      },
+      R"doc(Give this volume and its entire subtree priority over lower.
+
+Declare each relation before capturing this volume with add_volume(),
+linear_repeater(), or circular_repeater(), even on a detached mother.
+Later edits to a reusable source leave earlier copies unchanged. An attached
+live root rejects priority edits. Grids and meshes attach directly to World.
+
+Every copy inherits this relation. Daughters keep their own physical IDs,
+materials, and parents. Outranking a common target establishes no priority
+between siblings. Copies in one repeater expansion must have disjoint
+interiors. A child cannot promote its parent. Relations are transitive
+and must be acyclic. See GGEMSWorld for authoring examples. Only physical
+overlap affects navigation.
+
+Args:
+    lower: Analytical volume, mesh, or grid in this World. A live target
+        identifies that attachment. A detached target must resolve uniquely
+        or identify one sibling per copy of the same captured recipe.
+
+Returns:
+    This volume for chaining.
+)doc",
+      py::arg("lower").none(false),
+      py::return_value_policy::reference_internal);
+  };
+  bind_priority(box_binding);
+  bind_priority(sphere_binding);
+  bind_priority(tubs_binding);
+  bind_priority(ellipsoid_binding);
+  bind_priority(trd_binding);
+  bind_priority(trap_binding);
+  bind_priority(cons_binding);
+  bind_priority(polyhedra_binding);
+  bind_priority(mesh_binding);
+  bind_priority(voxel_binding);
+
+  // === === ===
   auto const attachments =
     std::make_shared<ggems::python::detail::GGEMSGeometryAttachments>();
   BindAttachments(box_binding, attachments);
@@ -1465,9 +1568,10 @@ Returns:
     },
     R"doc(Capture a closed, outward-oriented homogeneous mesh directly under World.
 
-The configured Material is captured at attachment. The whole-mesh pose and named
-OBJ component translations remain editable. All components share one physical
-VolumeID. The caller supplies non-self-intersecting geometry.
+Declare mesh priorities before attachment, which also captures the Material.
+The whole-mesh pose and named OBJ component translations remain editable.
+All components share one physical VolumeID. The caller supplies
+non-self-intersecting geometry.
 
 Args:
     volume: Configured GGEMSMesh to capture.
@@ -1487,11 +1591,11 @@ Returns:
     },
     R"doc(Attach one voxelized volume directly under World.
 
-Configure World size and material before attachment. The imported labels and
-material palette are captured. Position and rotation remain editable between
-runs through this source object. Reusing an object already
-registered in a live World is rejected. A failed attachment leaves World and
-registrations unchanged.
+Configure World size, material, and any grid priorities before attachment.
+The imported labels and material palette are captured. Position and rotation
+remain editable between runs through this source object. Reusing an object
+already registered in a live World is rejected. A failed attachment leaves
+World and registrations unchanged.
 
 Args:
     volume: Imported GGEMSVoxelizedVolume to capture as one physical occurrence.

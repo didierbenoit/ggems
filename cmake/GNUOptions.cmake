@@ -22,6 +22,10 @@ target_compile_options(
     "$<$<COMPILE_LANGUAGE:CXX>:-fvisibility-inlines-hidden>"
     "$<$<AND:$<COMPILE_LANGUAGE:CXX>,$<CONFIG:Debug>>:-fno-omit-frame-pointer>")
 
+# The GNU C++ driver also emits psABI notes during LTO.
+target_link_options(ggems_compiler_options
+                    INTERFACE "$<$<LINK_LANG_AND_ID:CXX,GNU>:-Wno-psabi>")
+
 if(GGEMS_WARNINGS_AS_ERRORS)
   target_compile_options(ggems_compiler_options
                          INTERFACE "$<$<COMPILE_LANGUAGE:CXX>:-Werror>")

@@ -561,11 +561,13 @@ GGEMSTransportWorkload::GGEMSTransportWorkload(
       context.CreateSVMBuffer(ggems::units::Bytes{auxiliary.size()}));
   }
 
-  std::string const build_options =
-    std::format("-I{} {} "
-                "-DGGEMS_ENABLE_TRANSPORT_OBSERVER=1{}",
-                kernel_root.generic_string(), random.GetKernelBuildDefinition(),
-                has_mesh ? " -DGGEMS_HAS_MESH=1" : "");
+  std::string const build_options = std::format(
+    "-I{} {} "
+    "-DGGEMS_ENABLE_TRANSPORT_OBSERVER=1{}{}",
+    kernel_root.generic_string(), random.GetKernelBuildDefinition(),
+    has_mesh ? " -DGGEMS_HAS_MESH=1" : "",
+    world != nullptr && world->HasPriorities() ? " -DGGEMS_HAS_PRIORITIES=1"
+                                               : "");
 
   auto const &program =
     opencl.GetOrCreateProgram(*context_, kernel_transport_root,

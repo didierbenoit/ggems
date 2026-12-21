@@ -53,12 +53,15 @@
 
 #include "GGEMS/GGEMSException.hh"
 #include "GGEMS/geometry/GGEMSAnalyticOccurrenceRecord.hh"
+#include "GGEMS/geometry/GGEMSBox.hh"
 #include "GGEMS/geometry/GGEMSGeometryTypes.hh"
 #include "GGEMS/geometry/GGEMSMesh.hh"
 #include "GGEMS/geometry/GGEMSMeshBVH.hh"
 #include "GGEMS/geometry/GGEMSMeshOccurrenceRecord.hh"
+#include "GGEMS/geometry/GGEMSVoxelizedVolume.hh"
 #include "GGEMS/geometry/GGEMSWorld.hh"
 #include "GGEMS/logging/GGEMSLogger.hh"
+#include "GGEMS/materials/GGEMSMaterial.hh"
 #include "GGEMS/materials/builtins/GGEMSBuiltInMaterials.hh"
 #include "GGEMS/render/GGEMSColorNames.hh"
 #include "GGEMS/render/GGEMSGeometryScene.hh"
@@ -545,6 +548,61 @@ TEST(GGEMSMeshLayout, CopiedWorldSharesOneAssetAcrossTwoMeshPlacements) {
   EXPECT_LT(descriptors[0].maximum_pm[1], descriptors[1].minimum_pm[1]);
   EXPECT_LT(descriptors[1].minimum_pm[1], 8.0e9F - records[1].tolerance_pm);
   EXPECT_GT(descriptors[1].maximum_pm[1], 12.0e9F + records[1].tolerance_pm);
+}
+
+TEST(GGEMSMeshLayout, PriorityDistinguishesPlacementsAndGridPalettes) {
+  using ggems::core::materials::builtins::BuildBuiltInMaterial;
+  using ggems::test::GGEMSVoxelizedTestFixture;
+  GGEMSVoxelizedTestFixture const files;
+  GGEMSVoxelizedTestFixture const other{{2U, 2U, 2U},
+                                        "1 2 3",
+                                        GGEMSVoxelizedTestFixture::k_labels,
+                                        "10 31 Aluminum\n"};
+  auto grid = files.Import();
+  auto overlay = other.Import();
+  GGEMSMesh mesh{GGEMS_TEST_PROBE_ROOT "/../navigation/meshes/three_slabs.obj"};
+  mesh.SetMaterial(BuildBuiltInMaterial("Tungsten"));
+  auto copy = mesh;
+  ggems::geometry::GGEMSWorld world;
+  world.SetSize(100_mm, 100_mm, 100_mm)
+    .SetMaterial(BuildBuiltInMaterial("Air"));
+  // The grid occupies the gap between slabs in each pair.
+  world.AttachLiveVolume(mesh).AttachLiveVolume(grid);
+  copy.SetMaterial(BuildBuiltInMaterial("Water"))
+    .SetPriorityOver(mesh)
+    .SetPriorityOver(grid);
+  overlay.SetPriorityOver(grid).SetPriorityOver(mesh);
+  auto foreign = world;
+  EXPECT_THROW(foreign.AttachLiveVolume(overlay), GGEMSRecoverable);
+  EXPECT_EQ(foreign.GetVolumeCount(), 2U);
+  EXPECT_FALSE(foreign.HasPriorities());
+  world.AttachLiveVolume(copy).AttachLiveVolume(overlay);
+  ggems::geometry::GGEMSBox cover;
+  cover.SetSize(20_mm, 2_mm, 2_mm)
+    .SetMaterial(BuildBuiltInMaterial("Water"))
+    .SetPriorityOver(copy)
+    .SetPriorityOver(overlay);
+  world.AttachVolume(cover);
+  ASSERT_EQ(world.GetVolumeCount(), 5U);
+  for (auto higher : {3U, 4U}) {
+    EXPECT_TRUE(world.HasPriorityOver(higher, 1U));
+    EXPECT_TRUE(world.HasPriorityOver(higher, 2U));
+    EXPECT_TRUE(world.HasPriorityOver(5U, higher));
+  }
+  EXPECT_FALSE(world.HasPriorityOver(3U, 4U));
+  EXPECT_FALSE(world.HasPriorityOver(4U, 3U));
+  EXPECT_EQ(&world.GetMeshVolume(0U)->GetData(),
+            &world.GetMeshVolume(2U)->GetData());
+  EXPECT_EQ(world.GetVolumeMaterial(0U)->GetName(), "Tungsten");
+  EXPECT_EQ(world.GetVolumeMaterial(2U)->GetName(), "Water");
+  auto const original = world.GetVoxelizedVolume(1U)->GetMaterials();
+  auto const replacement = world.GetVoxelizedVolume(3U)->GetMaterials();
+  ASSERT_EQ(original.size(), 2U);
+  ASSERT_EQ(replacement.size(), 1U);
+  EXPECT_EQ(original.back().GetName(), "Air");
+  EXPECT_EQ(replacement.front().GetName(), "Aluminum");
+  EXPECT_THROW(grid.SetPriorityOver(mesh), GGEMSRecoverable);
+  EXPECT_THROW(mesh.SetPriorityOver(grid), GGEMSRecoverable);
 }
 
 TEST(GGEMSMeshLayout, FiveMeshPlacementsUseOneTreeWithOrWithoutLeadingGrid) {

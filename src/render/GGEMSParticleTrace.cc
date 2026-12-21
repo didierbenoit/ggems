@@ -34,6 +34,7 @@
 #include <vector>
 #include <span>
 #include <functional>
+#include <ranges>
 
 #include "GGEMS/render/GGEMSParticleTrace.hh"
 #include "GGEMS/render/GGEMSParticleColors.hh"
@@ -286,7 +287,13 @@ auto ToParticleTracePointMeter(
 
 auto GGEMSParticleTraceVisibility::ReconcileSourceCount(
   std::size_t source_count) -> void {
-  source_visibility_.resize(source_count, std::uint8_t{1U});
+  auto const current = source_visibility_.size();
+  if (source_count > current) {
+    source_visibility_.append_range(
+      std::views::repeat(std::uint8_t{1U}, source_count - current));
+  } else {
+    source_visibility_.resize(source_count);
+  }
 }
 
 // -----------------------------------------------------------------------------

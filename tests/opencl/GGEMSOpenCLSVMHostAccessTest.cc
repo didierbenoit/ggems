@@ -395,9 +395,9 @@ TEST(GGEMSOpenCLSVMHostAccessTest, RejectsElementCountOverflowBeforeAnyAccess) {
     std::size_t invocation_count{0U};
 
     auto generator =
-      [&invocation_count](std::size_t) noexcept -> HostAccessRecord {
+      [&invocation_count](std::size_t index) noexcept -> HostAccessRecord {
       ++invocation_count;
-      return HostAccessRecord{};
+      return HostAccessRecord{.identifier = static_cast<std::uint64_t>(index)};
     };
 
     EXPECT_THROW(ggems::ocl::GenerateSVMFromHost<HostAccessRecord>(

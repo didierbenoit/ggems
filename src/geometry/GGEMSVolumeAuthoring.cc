@@ -333,7 +333,8 @@ auto GGEMSVolumeAuthoring::AppendRecipe(detail::GGEMSVolumeRecipe recipe)
 auto GGEMSVolumeAuthoring::Capture(GGEMSBox const &child)
   -> std::shared_ptr<detail::GGEMSAuthoredVolume const> {
   return std::make_shared<detail::GGEMSAuthoredVolume const>(
-    detail::GGEMSAuthoredVolume{.volume = child});
+    detail::GGEMSAuthoredVolume{.volume = child,
+                                .priority = child.CapturePriority()});
 }
 
 // -----------------------------------------------------------------------------
@@ -341,7 +342,8 @@ auto GGEMSVolumeAuthoring::Capture(GGEMSBox const &child)
 auto GGEMSVolumeAuthoring::Capture(GGEMSSphere const &child)
   -> std::shared_ptr<detail::GGEMSAuthoredVolume const> {
   return std::make_shared<detail::GGEMSAuthoredVolume const>(
-    detail::GGEMSAuthoredVolume{.volume = child});
+    detail::GGEMSAuthoredVolume{.volume = child,
+                                .priority = child.CapturePriority()});
 }
 
 // -----------------------------------------------------------------------------
@@ -349,7 +351,8 @@ auto GGEMSVolumeAuthoring::Capture(GGEMSSphere const &child)
 auto GGEMSVolumeAuthoring::Capture(GGEMSTubs const &child)
   -> std::shared_ptr<detail::GGEMSAuthoredVolume const> {
   return std::make_shared<detail::GGEMSAuthoredVolume const>(
-    detail::GGEMSAuthoredVolume{.volume = child});
+    detail::GGEMSAuthoredVolume{.volume = child,
+                                .priority = child.CapturePriority()});
 }
 
 // -----------------------------------------------------------------------------
@@ -357,7 +360,8 @@ auto GGEMSVolumeAuthoring::Capture(GGEMSTubs const &child)
 auto GGEMSVolumeAuthoring::Capture(GGEMSCons const &child)
   -> std::shared_ptr<detail::GGEMSAuthoredVolume const> {
   return std::make_shared<detail::GGEMSAuthoredVolume const>(
-    detail::GGEMSAuthoredVolume{.volume = child});
+    detail::GGEMSAuthoredVolume{.volume = child,
+                                .priority = child.CapturePriority()});
 }
 
 // -----------------------------------------------------------------------------
@@ -365,7 +369,8 @@ auto GGEMSVolumeAuthoring::Capture(GGEMSCons const &child)
 auto GGEMSVolumeAuthoring::Capture(GGEMSPolyhedra const &child)
   -> std::shared_ptr<detail::GGEMSAuthoredVolume const> {
   return std::make_shared<detail::GGEMSAuthoredVolume const>(
-    detail::GGEMSAuthoredVolume{.volume = child});
+    detail::GGEMSAuthoredVolume{.volume = child,
+                                .priority = child.CapturePriority()});
 }
 
 // -----------------------------------------------------------------------------
@@ -373,7 +378,8 @@ auto GGEMSVolumeAuthoring::Capture(GGEMSPolyhedra const &child)
 auto GGEMSVolumeAuthoring::Capture(GGEMSEllipsoid const &child)
   -> std::shared_ptr<detail::GGEMSAuthoredVolume const> {
   return std::make_shared<detail::GGEMSAuthoredVolume const>(
-    detail::GGEMSAuthoredVolume{.volume = child});
+    detail::GGEMSAuthoredVolume{.volume = child,
+                                .priority = child.CapturePriority()});
 }
 
 // -----------------------------------------------------------------------------
@@ -381,7 +387,8 @@ auto GGEMSVolumeAuthoring::Capture(GGEMSEllipsoid const &child)
 auto GGEMSVolumeAuthoring::Capture(GGEMSTrd const &child)
   -> std::shared_ptr<detail::GGEMSAuthoredVolume const> {
   return std::make_shared<detail::GGEMSAuthoredVolume const>(
-    detail::GGEMSAuthoredVolume{.volume = child});
+    detail::GGEMSAuthoredVolume{.volume = child,
+                                .priority = child.CapturePriority()});
 }
 
 // -----------------------------------------------------------------------------
@@ -389,7 +396,8 @@ auto GGEMSVolumeAuthoring::Capture(GGEMSTrd const &child)
 auto GGEMSVolumeAuthoring::Capture(GGEMSTrap const &child)
   -> std::shared_ptr<detail::GGEMSAuthoredVolume const> {
   return std::make_shared<detail::GGEMSAuthoredVolume const>(
-    detail::GGEMSAuthoredVolume{.volume = child});
+    detail::GGEMSAuthoredVolume{.volume = child,
+                                .priority = child.CapturePriority()});
 }
 
 } // namespace ggems::geometry

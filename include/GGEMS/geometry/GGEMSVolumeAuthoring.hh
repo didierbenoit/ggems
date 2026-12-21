@@ -88,8 +88,9 @@ struct GGEMSVolumeRecipes;
  * \brief Gives analytical solids a display color and owned child descriptions.
  *
  * Each child operation captures the child's current value and descendants.
- * Later source setters or child additions cannot change that snapshot. The
- * mother's explicit live World attachment shares only its rigid pose.
+ * Declare SetPriorityOver() on a child before AddVolume() or a repeater.
+ * Later source edits cannot change the captured priorities or descendants.
+ * The mother's explicit live World attachment shares only its rigid pose.
  * Immutable child recipes preserve deep value semantics without Python
  * references or a mutable physical tree. Final World attachment expands the
  * descriptions and performs complete geometry admission atomically.

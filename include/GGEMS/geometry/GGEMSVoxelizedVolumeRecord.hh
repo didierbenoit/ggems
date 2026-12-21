@@ -39,8 +39,8 @@ namespace ggems::geometry {
 /*!
  * \brief Stores one scalar 104-byte voxel occurrence with 8-byte alignment.
  *
- * Material labels remain uint16 values; the local palette maps them to normal
- * dense scene MaterialIDs. Original anatomical labels are not device assets.
+ * The local palette maps 16-bit labels to dense scene MaterialIDs.
+ * Original anatomical labels are not device assets.
  */
 struct GGEMSVoxelizedVolumeRecord {
   /*! \brief World-frame center and local-to-World axes. */
@@ -82,7 +82,16 @@ struct GGEMSVoxelizedVolumeRecord {
   /*! \brief Element offset in the concatenated dense MaterialID palettes. */
   std::uint32_t palette_offset{0};
 
-  /*! \brief Element offset in the concatenated X-fastest ushort labels. */
+  /*!
+   * \brief Base in 16-bit words with bit 63 set for packed grids.
+   *
+   * Clear bit 63 before indexing. Dense grids store one X-fastest label per
+   * cell. Packed grids start with B entries for the X-fastest 4 x 4 x 4
+   * blocks, each a low word followed by a high word. Bit 31 identifies a
+   * mixed block whose low 31 bits give its zero-based tile ordinal. Its
+   * 64 X-fastest labels start at base + 2B + 64 * ordinal, with zero padding
+   * outside the grid. A uniform entry holds just its local palette index.
+   */
   std::uint64_t material_label_offset{0};
 };
 
