@@ -79,5 +79,5 @@ target_link_libraries(
 
 target_compile_features(ggems_gui PUBLIC cxx_std_23)
 
-# Apply optional Release-only LTO and native CPU optimizations.
+# Apply optional Release LTO and native tuning for optimized builds.
 ggems_apply_release_optimizations(ggems_gui)

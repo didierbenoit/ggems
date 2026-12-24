@@ -35,5 +35,4 @@ endif()
 message(STATUS "GNU compiler            : ${CMAKE_CXX_COMPILER}")
 message(STATUS "GNU compiler version    : ${CMAKE_CXX_COMPILER_VERSION}")
 message(STATUS "Warnings as errors      : ${GGEMS_WARNINGS_AS_ERRORS}")
-message(
-  STATUS "Optimization policy     : managed by CMake Debug/Release profiles")
+message(STATUS "Optimization policy     : Debug, Profile, and Release")

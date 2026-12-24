@@ -297,8 +297,10 @@ auto GGEMSOpenCLProgram::BuildOptions() const -> std::vector<std::string> {
   opts.emplace_back(k_opencl_standard_option);
   opts.emplace_back("-I\"" + kernel_root_.generic_string() + "\"");
 
-#ifdef GGEMS_DEBUG_MODE
+#if defined(GGEMS_DEBUG_MODE) || defined(GGEMS_PROFILE_MODE)
   opts.emplace_back("-g");
+#endif
+#ifdef GGEMS_DEBUG_MODE
   opts.emplace_back("-cl-opt-disable");
 #endif
 

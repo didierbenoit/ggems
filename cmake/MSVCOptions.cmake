@@ -1,7 +1,7 @@
 include_guard(GLOBAL)
 
-# MSVC runtime Debug   -> /MDd Release -> /MD GGEMS and its Python extension
-# must use the dynamic MSVC runtime.
+# GGEMS and its Python extension use the dynamic MSVC runtime.
+# Debug selects /MDd. Profile and Release select /MD.
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>DLL")
 
 # MSVC diagnostics and language conformance
@@ -25,7 +25,6 @@ endif()
 # Diagnostic information
 message(STATUS "MSVC compiler           : ${CMAKE_CXX_COMPILER}")
 message(STATUS "MSVC compiler version   : ${CMAKE_CXX_COMPILER_VERSION}")
-message(STATUS "MSVC runtime            : dynamic (/MDd Debug, /MD Release)")
+message(STATUS "MSVC runtime            : dynamic (/MDd Debug, /MD Profile and Release)")
 message(STATUS "Warnings as errors      : ${GGEMS_WARNINGS_AS_ERRORS}")
-message(
-  STATUS "Optimization policy     : managed by CMake Debug/Release profiles")
+message(STATUS "Optimization policy     : Debug, Profile, and Release")

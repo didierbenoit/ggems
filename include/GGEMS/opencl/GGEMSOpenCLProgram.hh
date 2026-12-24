@@ -192,7 +192,9 @@ private:
 
   /*!
    * \brief Builds the default GGEMS OpenCL compilation options.
-   *
+   * Debug and Profile request symbols with \c -g. Only Debug requests
+   * \c -cl-opt-disable. Release requests neither option. The driver
+   * controls actual code generation.
    * \return Default OpenCL build-option tokens.
    */
   [[nodiscard]] auto BuildOptions() const -> std::vector<std::string>;

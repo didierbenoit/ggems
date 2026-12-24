@@ -410,6 +410,8 @@ auto WriteRunHeader(std::ofstream &metadata, Options const &options,
 
 #ifdef GGEMS_DEBUG_MODE
     << R"json(,"build_mode":"Debug")json"
+#elifdef GGEMS_PROFILE_MODE
+    << R"json(,"build_mode":"Profile")json"
 #else
     << R"json(,"build_mode":"Release")json"
 #endif

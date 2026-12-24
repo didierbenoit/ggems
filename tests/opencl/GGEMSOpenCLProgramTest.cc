@@ -29,7 +29,9 @@
 
 #include <array>
 #include <filesystem>
+#include <sstream>
 #include <string>
+#include <unordered_set>
 
 #include <gtest/gtest.h>
 
@@ -72,28 +74,40 @@ TEST(GGEMSOpenCLProgramTest, BuildsAndReportsCoherentMetadataOnSelectedDevice) {
       context.GetDevice().GetDeviceNative(), &options_error);
   ASSERT_EQ(options_error, CL_SUCCESS);
 
+  RecordProperty("ggems_options", std::string{program.GetBuildOptions()});
+  RecordProperty("opencl_options", native_options);
+
   std::array const reported_options{
     std::string{program.GetBuildOptions()},
     native_options,
   };
   for (auto const &reported : reported_options) {
     SCOPED_TRACE(reported);
-    std::string const options{" " + reported + " "};
+    std::istringstream stream{reported};
+    std::unordered_multiset<std::string> options;
+    std::string token;
+    while (stream >> token) {
+      options.insert(token);
+    }
+
 #ifdef GGEMS_DEBUG_MODE
-    EXPECT_TRUE(options.contains(" -g "));
-    EXPECT_TRUE(options.contains(" -cl-opt-disable "));
+    EXPECT_EQ(options.count("-g"), 1U);
+    EXPECT_EQ(options.count("-cl-opt-disable"), 1U);
+#elifdef GGEMS_PROFILE_MODE
+    EXPECT_EQ(options.count("-g"), 1U);
+    EXPECT_EQ(options.count("-cl-opt-disable"), 0U);
 #else
-    EXPECT_FALSE(options.contains(" -g "));
-    EXPECT_FALSE(options.contains(" -cl-opt-disable "));
+    EXPECT_EQ(options.count("-g"), 0U);
+    EXPECT_EQ(options.count("-cl-opt-disable"), 0U);
 #endif
     // This program uses default options; explicit caller overrides are tested
     // separately and are not subject to the default arithmetic policy.
     for (auto const *unsafe_option : {
-           " -cl-fast-relaxed-math ",
-           " -cl-unsafe-math-optimizations ",
-           " -cl-finite-math-only ",
-           " -cl-mad-enable ",
-           " -cl-denorms-are-zero ",
+           "-cl-fast-relaxed-math",
+           "-cl-unsafe-math-optimizations",
+           "-cl-finite-math-only",
+           "-cl-mad-enable",
+           "-cl-denorms-are-zero",
          }) {
       EXPECT_FALSE(options.contains(unsafe_option)) << unsafe_option;
     }

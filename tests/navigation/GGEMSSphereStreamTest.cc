@@ -584,6 +584,8 @@ __kernel void analytic_layout(__global ulong *layout) {
 #ifndef GGEMS_DEBUG_MODE
     EXPECT_EQ(production.GetBuildOptions().find("-cl-opt-disable"),
               std::string::npos);
+#endif
+#ifdef GGEMS_RELEASE_MODE
     EXPECT_EQ(production.GetBuildOptions().find("-g"), std::string::npos);
 #endif
     auto const &program =

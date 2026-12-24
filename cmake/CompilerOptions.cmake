@@ -102,6 +102,41 @@ message(STATUS "Compiler options file : ${GGEMS_COMPILER_OPTIONS_MODULE}.cmake")
 # Load compiler-specific options
 include("${GGEMS_COMPILER_OPTIONS_MODULE}")
 
+# Profile has no built-in CMake compiler defaults. Keep the existing frontend
+# diagnostics and floating-point policy, including Intel precise math.
+if(CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")
+  target_compile_options(
+    ggems_compiler_options
+    INTERFACE "$<$<AND:$<COMPILE_LANGUAGE:CXX>,$<CONFIG:Profile>>:/O2>")
+
+  # Only 32-bit x86 accepts /Oy-. Keep the native x64 unwind model.
+  if(CMAKE_CXX_COMPILER_ARCHITECTURE_ID STREQUAL "X86" OR
+     MSVC_CXX_ARCHITECTURE_ID STREQUAL "X86")
+    target_compile_options(
+      ggems_compiler_options
+      INTERFACE "$<$<AND:$<COMPILE_LANGUAGE:CXX>,$<CONFIG:Debug,Profile>>:/Oy->")
+  endif()
+else()
+  target_compile_options(
+    ggems_compiler_options
+    INTERFACE
+      "$<$<AND:$<COMPILE_LANGUAGE:CXX,OBJCXX>,$<CONFIG:Profile>>:-O3;-g;-fno-omit-frame-pointer>"
+  )
+endif()
+
+# A GNU-like clang++ driver can also target the MSVC ABI. Request a full
+# PDB without the incremental link and unoptimized defaults implied by /DEBUG.
+if(WIN32 AND (MSVC OR CMAKE_CXX_SIMULATE_ID STREQUAL "MSVC"))
+  target_link_options(
+    ggems_compiler_options
+    INTERFACE "$<$<CONFIG:Profile>:LINKER:/DEBUG:FULL>"
+              "$<$<CONFIG:Profile>:LINKER:/INCREMENTAL:NO>"
+              "$<$<CONFIG:Profile>:LINKER:/OPT:REF>"
+              "$<$<CONFIG:Profile>:LINKER:/OPT:ICF>")
+elseif(APPLE)
+  target_link_options(ggems_compiler_options INTERFACE "$<$<CONFIG:Profile>:-g>")
+endif()
+
 # Common Windows definitions
 if(WIN32)
   target_compile_definitions(

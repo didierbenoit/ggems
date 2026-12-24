@@ -21,8 +21,7 @@ if(CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")
       "$<$<COMPILE_LANGUAGE:CXX>:-Wsign-conversion>"
       "$<$<COMPILE_LANGUAGE:CXX>:-Wfloat-conversion>"
       "$<$<COMPILE_LANGUAGE:CXX>:-Wno-language-extension-token>"
-      "$<$<COMPILE_LANGUAGE:CXX>:-Wno-microsoft-enum-value>"
-      "$<$<AND:$<COMPILE_LANGUAGE:CXX>,$<CONFIG:Debug>>:/Oy->")
+      "$<$<COMPILE_LANGUAGE:CXX>:-Wno-microsoft-enum-value>")
 
   if(GGEMS_WARNINGS_AS_ERRORS)
     target_compile_options(ggems_compiler_options
@@ -68,5 +67,4 @@ message(STATUS "Intel compiler          : ${CMAKE_CXX_COMPILER}")
 message(STATUS "Intel compiler version  : ${CMAKE_CXX_COMPILER_VERSION}")
 message(STATUS "Intel compiler frontend : ${CMAKE_CXX_COMPILER_FRONTEND_VARIANT}")
 message(STATUS "Warnings as errors      : ${GGEMS_WARNINGS_AS_ERRORS}")
-message(
-  STATUS "Optimization policy     : managed by CMake Debug/Release profiles")
+message(STATUS "Optimization policy     : Debug, Profile, and Release")

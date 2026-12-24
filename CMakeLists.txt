@@ -37,7 +37,7 @@ endif()
 
 # ------------------------------------------------------------------------------
 # Supported build configurations
-set(GGEMS_SUPPORTED_BUILD_TYPES Debug Release)
+set(GGEMS_SUPPORTED_BUILD_TYPES Debug Profile Release)
 
 if(CMAKE_CONFIGURATION_TYPES)
   # Multi-configuration generators such as Visual Studio or Ninja Multi-Config
@@ -49,13 +49,14 @@ else()
     set(CMAKE_BUILD_TYPE Debug CACHE STRING "GGEMS build configuration" FORCE)
   endif()
 
-  set_property(CACHE CMAKE_BUILD_TYPE PROPERTY STRINGS Debug Release)
+  set_property(CACHE CMAKE_BUILD_TYPE PROPERTY STRINGS
+               ${GGEMS_SUPPORTED_BUILD_TYPES})
 
   if(NOT CMAKE_BUILD_TYPE IN_LIST GGEMS_SUPPORTED_BUILD_TYPES)
     message(
       FATAL_ERROR
         "Unsupported GGEMS build type '${CMAKE_BUILD_TYPE}'."
-        "Expected Debug or Release.")
+  " Expected Debug, Profile, or Release.")
   endif()
 endif()
 
@@ -80,6 +81,12 @@ option(GGEMS_WITH_IMGUI "Enable ImGui / Vulkan interface" OFF)
 
 # ------------------------------------------------------------------------------
 # Dependencies
+# Prefer a matching import, then a Release-compatible or unqualified artifact.
+if(NOT DEFINED CMAKE_MAP_IMPORTED_CONFIG_PROFILE)
+  set(CMAKE_MAP_IMPORTED_CONFIG_PROFILE
+      "Profile;Release;RelWithDebInfo;MinSizeRel;NOCONFIG;")
+endif()
+
 set(OPENCL_HPP_INCLUDE_DIR "${PROJECT_SOURCE_DIR}/external/OpenCL-CLHPP/include"
 )
 
@@ -146,6 +153,7 @@ target_compile_definitions(
   ggems_core
   PUBLIC
     "$<$<CONFIG:Debug>:GGEMS_DEBUG_MODE>"
+    "$<$<CONFIG:Profile>:GGEMS_PROFILE_MODE;NDEBUG>"
     "$<$<CONFIG:Release>:GGEMS_RELEASE_MODE>"
   PRIVATE "GGEMS_KERNEL_ROOT=\"${PROJECT_SOURCE_DIR}/kernels\"")
 
@@ -159,7 +167,7 @@ if(UNIX AND NOT APPLE)
 endif()
 
 # ------------------------------------------------------------------------------
-# Release optimization policy
+# Target optimization policy
 ggems_apply_release_optimizations(ggems_core)
 
 # ------------------------------------------------------------------------------
@@ -201,6 +209,7 @@ else()
   message(STATUS "Build type             : ${CMAKE_BUILD_TYPE}")
 endif()
 
+message(STATUS "Supported build types  : ${GGEMS_SUPPORTED_BUILD_TYPES}")
 message(STATUS "Compiler cache         : ${GGEMS_USE_COMPILER_CACHE}")
 message(STATUS "Test targets           : tests")
 message(STATUS "ImGui UI enabled       : ${GGEMS_WITH_IMGUI}")

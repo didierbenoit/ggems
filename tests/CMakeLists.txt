@@ -137,9 +137,11 @@ target_include_directories(ggems_geometry_tests
 if(GGEMS_WITH_IMGUI)
   ggems_add_test_suite(ui ui ggems_gui)
   target_link_libraries(ggems_ui_tests PRIVATE ggems_imgui Vulkan::Headers)
-  target_compile_definitions(
-    ggems_ui_tests PRIVATE
-    "$<FILTER:$<TARGET_PROPERTY:ggems_gui,COMPILE_DEFINITIONS>,INCLUDE,VULKAN_HPP_>")
+  # Filter only the GUI target's own definitions. A transitive property
+  # query here can consume the core's mode definitions before filtering.
+  get_target_property(ggems_ui_definitions ggems_gui COMPILE_DEFINITIONS)
+  list(FILTER ggems_ui_definitions INCLUDE REGEX "^VULKAN_HPP_")
+  target_compile_definitions(ggems_ui_tests PRIVATE ${ggems_ui_definitions})
 endif()
 
 # ==============================================================================
