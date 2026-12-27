@@ -44,6 +44,7 @@
 #include <gtest/gtest.h>
 
 #include "GGEMSFP32TestOracle.hh"
+#include "GGEMSVoxelizedSourceFixture.hh"
 
 #include "GGEMS/GGEMSException.hh"
 #include "GGEMS/observer/GGEMSObserverRecord.hh"
@@ -679,7 +680,7 @@ TEST_F(GGEMSTransportWorkloadTest,
   SourceRecord unsupported =
     MakeSourceRecord({100'000'000'000LL, 0LL, 0LL}, {1.0, 0.0, 0.0});
   unsupported.source_type = ggems::core::sources::ToKernelSourceType(
-    ggems::core::sources::GGEMSSourceType::Voxelized);
+    ggems::core::sources::GGEMSSourceType::PhaseSpace);
 
   SourceRecord const analytic =
     MakeSourceRecord({0LL, 0LL, 0LL}, {0.0, 0.0, 1.0});
@@ -708,6 +709,14 @@ TEST_F(GGEMSTransportWorkloadTest,
   constexpr std::array<std::uint64_t, 2U> k_unsupported_active{1ULL, 0ULL};
   config.source_ranges = BuildRanges(k_unsupported_active);
 
+  EXPECT_THROW(workload.ValidateRunConfig(config),
+               ggems::core::GGEMSRecoverable);
+
+  // A valid record alone cannot supply the immutable sampling table.
+  ggems::test::GGEMSVoxelizedSourceFixture const files;
+  ggems::core::sources::GGEMSSource voxel;
+  voxel.SetVoxelized(files.GetHeaderPath(), "Relative");
+  config.source_records.front() = voxel.BuildRecord();
   EXPECT_THROW(workload.ValidateRunConfig(config),
                ggems::core::GGEMSRecoverable);
 }

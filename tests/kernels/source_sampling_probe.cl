@@ -38,11 +38,21 @@
 // =============================================================================
 // =============================================================================
 
-__kernel void
-source_sampling_imposed_probe(__global GGEMSSourceRecord const *source,
-                              __global float const *uniform_values,
-                              __global float *sampled_position,
-                              __global float *sampled_direction) {
+/*!
+ * \brief Evaluates one birth position and direction with imposed variates.
+ *
+ * \param[in] source Global pose, shape, and angular law.
+ * \param[in] uniform_values Four position and four direction variates.
+ * \param[out] sampled_position Global XYZ coordinates in pm.
+ * \param[out] sampled_direction Global direction components.
+ * \param[in] grid Emission grid, unused for analytic sources.
+ * \param[in] flat X-fastest voxel index, unused for analytic sources.
+ */
+__kernel void source_sampling_imposed_probe(
+  __global GGEMSSourceRecord const *source,
+  __global float const *uniform_values, __global float *sampled_position,
+  __global float *sampled_direction, __global GGEMSVoxelSourceGrid const *grid,
+  uint flat) {
   if (get_global_id(0) != 0U) {
     return;
   }
@@ -56,7 +66,9 @@ source_sampling_imposed_probe(__global GGEMSSourceRecord const *source,
              uniform_values[7]);
 
   float3 const position =
-    GGEMS_SourceSamplePositionFromUniforms(source, position_uniforms);
+    source->source_type == GGEMS_SOURCE_TYPE_VOXELIZED
+      ? GGEMS_SourceVoxelPosition(source, grid, flat, position_uniforms.xyz)
+      : GGEMS_SourceSamplePositionFromUniforms(source, position_uniforms);
 
   float3 const direction = GGEMS_SourceSampleDirectionFromUniforms(
     source, position, direction_uniforms);
@@ -72,6 +84,23 @@ source_sampling_imposed_probe(__global GGEMSSourceRecord const *source,
 // =============================================================================
 // =============================================================================
 
+/*!
+ * \brief Checks the analytic count-driven draw plan for one worker.
+ *
+ * \param[in,out] sample_states Global RNG state advanced by initialization.
+ * \param[in,out] reference_states Identical initial state for explicit draws.
+ * \param[in] source Analytic source with a prescribed window start.
+ * \param[in] energy_distribution Monoenergetic or discrete line descriptor.
+ * \param[in] energy_values_micro_eV Line energies in microelectronvolts.
+ * \param[in] cumulative_ticket_upper Exclusive line ticket bounds.
+ * \param[in] expected_position_vector_draw_count Position vector draws.
+ * \param[in] expected_direction_vector_draw_count Direction vector draws.
+ * \param[in] expected_energy_raw_draw_count Raw energy ticket draws.
+ * \param[in] source_local_primary_id Unused source-local index.
+ * \param[out] sampled_positions Sampled and reference XYZ triples in pm.
+ * \param[out] sampled_directions Sampled and reference direction triples.
+ * \param[out] sampled_values Paired times in ps and energies in micro-eV.
+ */
 __kernel void source_initialization_random_state_probe(
   __global GGEMSRandomState *sample_states,
   __global GGEMSRandomState *reference_states,
@@ -93,7 +122,7 @@ __kernel void source_initialization_random_state_probe(
   GGEMSParticleState particle;
   GGEMS_SourceInitializePrimary(19UL, source, energy_distribution,
                                 energy_values_micro_eV, cumulative_ticket_upper,
-                                sample_states, 0U, &particle);
+                                0, 0, sample_states, 0U, &particle);
 
   float4 reference_position_uniforms = (float4)(0.0f);
   for (uint draw = 0U; draw < expected_position_vector_draw_count; ++draw) {
@@ -142,4 +171,30 @@ __kernel void source_initialization_random_state_probe(
   sampled_values[1] = source->time_start_ps;
   sampled_values[2] = particle.energy_micro_eV;
   sampled_values[3] = reference_energy;
+}
+
+// =============================================================================
+// =============================================================================
+
+/*!
+ * \brief Samples voxel births with a fixed worker-to-stream assignment.
+ *
+ * \param[in,out] states One global RNG state per worker.
+ * \param[in] source Global source record with the emission pose.
+ * \param[in] grid Immutable descriptor for this source.
+ * \param[in] aliases Global alias columns indexed from the grid offset.
+ * \param[in] samples_per_worker Number of consecutive births per worker.
+ * \param[out] positions Packed global XYZ triples in pm, in worker order.
+ */
+__kernel void source_voxel_sampling_probe(
+  __global GGEMSRandomState *states, __global GGEMSSourceRecord const *source,
+  __global GGEMSVoxelSourceGrid const *grid,
+  __global GGEMSVoxelAlias const *aliases, uint samples_per_worker,
+  __global float *positions) {
+  uint const worker = (uint)get_global_id(0);
+  for (uint draw = 0U; draw < samples_per_worker; ++draw) {
+    float4 const position =
+      GGEMS_SourceSamplePosition(source, grid, aliases, states, worker);
+    vstore3(position.xyz, worker * samples_per_worker + draw, positions);
+  }
 }

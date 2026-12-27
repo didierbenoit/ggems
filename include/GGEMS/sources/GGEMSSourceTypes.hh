@@ -22,7 +22,6 @@
 /*!
  * \file
  * \brief Defines source-law kinds and their host/device encodings.
- *
  * \author Julien BERT <julien.bert@univ-brest.fr>
  * \author Didier BENOIT <didier.benoit@inserm.fr>
  */
@@ -46,7 +45,7 @@ enum class GGEMSSourceType : std::uint8_t {
   /*! \brief Analytic spatial and angular birth laws. */
   Analytic = 1U,
 
-  /*! \brief Reserved voxelized-source kind; not currently executed. */
+  /*! \brief Weighted emission on an independently posed regular grid. */
   Voxelized = 2U,
 
   /*! \brief Reserved phase-space-source kind; not currently executed. */
@@ -109,7 +108,6 @@ enum class GGEMSEnergyDistributionType : std::uint8_t {
 
 /*!
  * \brief Encodes a host source kind for shared records.
- *
  * \param[in] source_type Host enumeration value.
  * \return Underlying unsigned encoding; no validity check is performed.
  */
@@ -120,7 +118,6 @@ ToKernelSourceType(GGEMSSourceType source_type) noexcept -> std::uint32_t {
 
 /*!
  * \brief Interprets a shared encoding as a host source kind.
- *
  * \param[in] source_type Raw unsigned device encoding.
  * \return Enumeration value without validation; unknown integers remain
  * representable.
@@ -132,7 +129,6 @@ FromKernelSourceType(std::uint32_t source_type) noexcept -> GGEMSSourceType {
 
 /*!
  * \brief Names a source kind for diagnostics.
- *
  * \param[in] source_type Enumeration value to describe.
  * \return Static label, or Unknown for an unrecognized value.
  */
@@ -154,7 +150,6 @@ FromKernelSourceType(std::uint32_t source_type) noexcept -> GGEMSSourceType {
 
 /*!
  * \brief Encodes a host energy-law kind for shared records.
- *
  * \param[in] distribution_type Host enumeration value.
  * \return Underlying unsigned encoding; no validity check is performed.
  */
@@ -165,7 +160,6 @@ FromKernelSourceType(std::uint32_t source_type) noexcept -> GGEMSSourceType {
 
 /*!
  * \brief Interprets a shared encoding as a host energy-law kind.
- *
  * \param[in] distribution_type Raw unsigned device encoding.
  * \return Enumeration value without validation; unknown integers remain
  * representable.
@@ -178,7 +172,6 @@ FromKernelEnergyDistributionType(std::uint32_t distribution_type) noexcept
 
 /*!
  * \brief Names a energy-law kind for diagnostics.
- *
  * \param[in] distribution_type Enumeration value to describe.
  * \return Static label, or Unknown for an unrecognized value.
  */
@@ -201,7 +194,6 @@ ToLongName(GGEMSEnergyDistributionType distribution_type) noexcept
 
 /*!
  * \brief Encodes a host spatial-law kind for shared records.
- *
  * \param[in] geometry_type Host enumeration value.
  * \return Underlying unsigned encoding; no validity check is performed.
  */
@@ -213,7 +205,6 @@ ToKernelEmissionGeometryType(GGEMSEmissionGeometryType geometry_type) noexcept
 
 /*!
  * \brief Interprets a shared encoding as a host spatial-law kind.
- *
  * \param[in] geometry_type Raw unsigned device encoding.
  * \return Enumeration value without validation; unknown integers remain
  * representable.
@@ -226,7 +217,6 @@ FromKernelEmissionGeometryType(std::uint32_t geometry_type) noexcept
 
 /*!
  * \brief Names a spatial-law kind for diagnostics.
- *
  * \param[in] geometry_type Enumeration value to describe.
  * \return Static label, or Unknown for an unrecognized value.
  */
@@ -255,7 +245,6 @@ ToLongName(GGEMSEmissionGeometryType geometry_type) noexcept
 
 /*!
  * \brief Encodes a host direction-law kind for shared records.
- *
  * \param[in] distribution_type Host enumeration value.
  * \return Underlying unsigned encoding; no validity check is performed.
  */
@@ -266,7 +255,6 @@ ToLongName(GGEMSEmissionGeometryType geometry_type) noexcept
 
 /*!
  * \brief Interprets a shared encoding as a host direction-law kind.
- *
  * \param[in] distribution_type Raw unsigned device encoding.
  * \return Enumeration value without validation; unknown integers remain
  * representable.
@@ -279,7 +267,6 @@ FromKernelAngularDistributionType(std::uint32_t distribution_type) noexcept
 
 /*!
  * \brief Names a direction-law kind for diagnostics.
- *
  * \param[in] distribution_type Enumeration value to describe.
  * \return Static label, or Unknown for an unrecognized value.
  */

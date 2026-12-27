@@ -22,7 +22,6 @@
 /*!
  * \file
  * \brief Packs stable source assets and per-window execution snapshots.
- *
  * \author Julien BERT <julien.bert@univ-brest.fr>
  * \author Didier BENOIT <didier.benoit@inserm.fr>
  */
@@ -32,10 +31,12 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <span>
 #include <vector>
 
 #include "GGEMS/GGEMSTimeWindow.hh"
+#include "GGEMS/units/GGEMSActivityUnits.hh"
 #include "GGEMS/sources/GGEMSEnergyDistributionRecord.hh"
 #include "GGEMS/sources/GGEMSSourceRecord.hh"
 #include "GGEMS/sources/GGEMSSourceRunRange.hh"
@@ -53,14 +54,23 @@ class GGEMSSource;
 class GGEMSSourceConfigurationSnapshot;
 class GGEMSSourcePopulationPlan;
 class GGEMSSourceRunSnapshot;
+struct GGEMSVoxelizedSource;
 
-/*! \brief Shares immutable energy, emission, and radionuclide configuration. */
+/*! \brief Retains the map and its normalization for completed runs. */
+struct GGEMSVoxelSourceSlot {
+  /*! \brief Shared spatial law, null for analytic slots. */
+  std::shared_ptr<GGEMSVoxelizedSource const> map;
+
+  /*! \brief Parent activity at reference time for ActivityDriven maps. */
+  std::optional<units::Activity> activity;
+};
+
+/*! \brief Shares immutable spatial, energy and emission data. */
 using GGEMSSourceConfigurationSnapshotPtr =
   std::shared_ptr<GGEMSSourceConfigurationSnapshot const>;
 
 /*!
  * \brief Copies stable source energy and emission data into shared storage.
- *
  * \param[in] source Source whose current configuration is copied.
  * \return Shared ownership of an immutable packed configuration.
  * \throws GGEMSRecoverable If the source configuration cannot be packed.
@@ -70,7 +80,6 @@ using GGEMSSourceConfigurationSnapshotPtr =
 
 /*!
  * \brief Copies stable source energy and emission data into shared storage.
- *
  * \param[in] sources Ordered collection of non-null shared sources.
  * \return Shared ownership of an immutable packed configuration.
  * \throws GGEMSRecoverable If a source is null or its configuration cannot be
@@ -82,29 +91,25 @@ using GGEMSSourceConfigurationSnapshotPtr =
 
 /*!
  * \brief Captures current count-driven sources for one run.
- *
  * Rejects ActivityDriven sources: those require a population plan. Uses the
  * static {0, 0} time window.
- *
  * \param[in] source Source whose current configuration is copied.
  * \return Owning run snapshot with retained immutable configuration.
- * \throws GGEMSRecoverable If time order, population mode, or the analytic
- * source record is invalid.
+ * \throws GGEMSRecoverable If time order, population mode, or the source
+ * record is invalid.
  */
 [[nodiscard]] auto BuildSourceRunSnapshot(GGEMSSource const &source)
   -> GGEMSSourceRunSnapshot;
 
 /*!
  * \brief Captures current count-driven sources for one run.
- *
  * Rejects ActivityDriven sources: those require a population plan. CountDriven
  * births use the supplied window start.
- *
  * \param[in] source Source whose current configuration is copied.
  * \param[in] time_window Ordered half-open absolute source interval in ps.
  * \return Owning run snapshot with retained immutable configuration.
- * \throws GGEMSRecoverable If time order, population mode, or the analytic
- * source record is invalid.
+ * \throws GGEMSRecoverable If time order, population mode, or the source
+ * record is invalid.
  */
 [[nodiscard]] auto BuildSourceRunSnapshot(GGEMSSource const &source,
                                           GGEMSTimeWindow time_window)
@@ -112,14 +117,12 @@ using GGEMSSourceConfigurationSnapshotPtr =
 
 /*!
  * \brief Captures current count-driven sources for one run.
- *
  * Rejects ActivityDriven sources: those require a population plan. Uses the
  * static {0, 0} time window.
- *
  * \param[in] sources Ordered collection of non-null shared sources.
  * \return Owning run snapshot with retained immutable configuration.
  * \throws GGEMSRecoverable If time order, source pointers, population mode, or
- * analytic records are invalid.
+ * source records are invalid.
  * \throws GGEMSInternal If the retained configuration is null or its slot count
  * disagrees.
  */
@@ -129,15 +132,13 @@ BuildSourceRunSnapshot(std::span<std::shared_ptr<GGEMSSource> const> sources)
 
 /*!
  * \brief Captures current count-driven sources for one run.
- *
  * Rejects ActivityDriven sources: those require a population plan. CountDriven
  * births use the supplied window start.
- *
  * \param[in] sources Ordered collection of non-null shared sources.
  * \param[in] time_window Ordered half-open absolute source interval in ps.
  * \return Owning run snapshot with retained immutable configuration.
  * \throws GGEMSRecoverable If time order, source pointers, population mode, or
- * analytic records are invalid.
+ * source records are invalid.
  * \throws GGEMSInternal If the retained configuration is null or its slot count
  * disagrees.
  */
@@ -147,16 +148,14 @@ BuildSourceRunSnapshot(std::span<std::shared_ptr<GGEMSSource> const> sources,
 
 /*!
  * \brief Captures current count-driven sources for one run.
- *
  * Rejects ActivityDriven sources: those require a population plan. Uses the
  * static {0, 0} time window.
- *
  * \param[in] sources Ordered collection of non-null shared sources.
  * \param[in] source_configuration Non-null immutable configuration with
  * matching source slots.
  * \return Owning run snapshot with retained immutable configuration.
  * \throws GGEMSRecoverable If time order, source pointers, population mode, or
- * analytic records are invalid.
+ * source records are invalid.
  * \throws GGEMSInternal If the retained configuration is null or its slot count
  * disagrees.
  */
@@ -167,17 +166,15 @@ BuildSourceRunSnapshot(std::span<std::shared_ptr<GGEMSSource> const> sources,
 
 /*!
  * \brief Captures current count-driven sources for one run.
- *
  * Rejects ActivityDriven sources: those require a population plan. CountDriven
  * births use the supplied window start.
- *
  * \param[in] sources Ordered collection of non-null shared sources.
  * \param[in] source_configuration Non-null immutable configuration with
  * matching source slots.
  * \param[in] time_window Ordered half-open absolute source interval in ps.
  * \return Owning run snapshot with retained immutable configuration.
  * \throws GGEMSRecoverable If time order, source pointers, population mode, or
- * analytic records are invalid.
+ * source records are invalid.
  * \throws GGEMSInternal If the retained configuration is null or its slot count
  * disagrees.
  */
@@ -188,9 +185,7 @@ BuildSourceRunSnapshot(std::span<std::shared_ptr<GGEMSSource> const> sources,
 
 /*!
  * \brief Captures the planned source population and current poses.
- *
  * ActivityDriven populations require this plan-based overload.
- *
  * \param[in] sources Ordered collection of non-null shared sources.
  * \param[in] source_configuration Non-null immutable configuration with
  * matching source slots.
@@ -198,7 +193,7 @@ BuildSourceRunSnapshot(std::span<std::shared_ptr<GGEMSSource> const> sources,
  * configuration.
  * \return Owning run snapshot with retained immutable configuration.
  * \throws GGEMSRecoverable If time order, source pointers, population mode, or
- * analytic records are invalid.
+ * source records are invalid.
  * \throws GGEMSInternal If plan slot order, modes, emission counts, or
  * radionuclide identities disagree with the configuration.
  */
@@ -209,9 +204,8 @@ BuildSourceRunSnapshot(std::span<std::shared_ptr<GGEMSSource> const> sources,
   -> GGEMSSourceRunSnapshot;
 
 /*!
- * \brief Owns immutable packed energy and emission configuration for source
+ * \brief Owns immutable spatial, energy and emission data for source
  * slots.
- *
  * The first N energy descriptors are indexed by source slot: CountDriven slots
  * have a prepared energy law, while ActivityDriven slots have a placeholder.
  * Additional descriptors belong to radioactive emissions. Tabulated descriptors
@@ -224,7 +218,6 @@ class GGEMSSourceConfigurationSnapshot {
 public:
   /*!
    * \brief Packs stable energy and emission assets for the supplied sources.
-   *
    * \param[in] source Source whose current configuration is copied.
    * \return Shared immutable configuration.
    * \throws GGEMSRecoverable If the source configuration cannot be packed.
@@ -234,7 +227,6 @@ public:
 
   /*!
    * \brief Packs stable energy and emission assets for the supplied sources.
-   *
    * \param[in] sources Ordered collection of non-null shared sources.
    * \return Shared immutable configuration.
    * \throws GGEMSRecoverable If a source is null or its configuration cannot be
@@ -265,7 +257,6 @@ public:
 
   /*!
    * \brief Borrows packed energy descriptors.
-   *
    * \return Source-indexed descriptors followed by radioactive emission
    * descriptors.
    */
@@ -276,7 +267,6 @@ public:
 
   /*!
    * \brief Borrows the concatenated canonical energy tables.
-   *
    * \return Line energies or bin centers in micro-eV, indexed by descriptor
    * offsets.
    */
@@ -287,7 +277,6 @@ public:
 
   /*!
    * \brief Borrows the concatenated authoring weights.
-   *
    * \return Unnormalized line or bin masses parallel to the energy values.
    */
   [[nodiscard]] auto GetRelativeWeights() const noexcept
@@ -297,7 +286,6 @@ public:
 
   /*!
    * \brief Borrows the concatenated energy-selection bounds.
-   *
    * \return Exclusive cumulative ticket bounds, restarting at each energy law.
    */
   [[nodiscard]] auto GetCumulativeTicketUpperBounds() const noexcept
@@ -307,7 +295,6 @@ public:
 
   /*!
    * \brief Borrows immutable radioactive emission descriptors.
-   *
    * \return Descriptors grouped in source-slot order.
    */
   [[nodiscard]] auto GetEmissionRecords() const noexcept
@@ -317,7 +304,6 @@ public:
 
   /*!
    * \brief Borrows retained per-source radioactive definitions.
-   *
    * \return Source-indexed shared definitions, with null entries for
    * CountDriven.
    */
@@ -327,8 +313,17 @@ public:
   }
 
   /*!
+   * \brief Borrows per-slot voxel maps retained across runs.
+   * \return Empty for all-analytic configurations, otherwise one entry per
+   * slot.
+   */
+  [[nodiscard]] auto GetVoxelizedSources() const noexcept
+    -> std::span<GGEMSVoxelSourceSlot const> {
+    return voxelized_sources_;
+  }
+
+  /*!
    * \brief Reads the stable source-slot count.
-   *
    * \return Number of source slots represented by the configuration.
    */
   [[nodiscard]] auto GetSourceCount() const noexcept -> std::size_t {
@@ -337,7 +332,6 @@ public:
 
   /*!
    * \brief Reads the total radioactive emission-group count.
-   *
    * \return Number of packed emission descriptors.
    */
   [[nodiscard]] auto GetEmissionCount() const noexcept -> std::size_t {
@@ -358,6 +352,7 @@ private:
    * descriptors.
    * \param[in] radionuclide_definitions Retained definitions parallel to source
    * slots.
+   * \param[in] voxelized_sources Optional slot-indexed map ownership.
    */
   GGEMSSourceConfigurationSnapshot(
     std::size_t source_count,
@@ -368,7 +363,8 @@ private:
     std::vector<GGEMSSourceEmissionRecord> source_emission_records,
     std::vector<
       std::shared_ptr<radioactivity::GGEMSRadionuclideDefinition const>>
-      radionuclide_definitions);
+      radionuclide_definitions,
+    std::vector<GGEMSVoxelSourceSlot> voxelized_sources);
 
   /*! \brief Number of source slots represented by the immutable assets. */
   std::size_t source_count_{0U};
@@ -393,11 +389,13 @@ private:
    */
   std::vector<std::shared_ptr<radioactivity::GGEMSRadionuclideDefinition const>>
     radionuclide_definitions_;
+
+  /*! \brief Immutable maps and activity totals when voxel slots exist. */
+  std::vector<GGEMSVoxelSourceSlot> voxelized_sources_;
 };
 
 /*!
  * \brief Captures per-run poses, sampled ranges, and immutable source assets.
- *
  * Owns the run-specific source records and primary intervals, and shares the
  * stable configuration snapshot. Counts and poses are captured at creation;
  * later source edits do not alter this value. Getter references borrow storage
@@ -408,14 +406,12 @@ class GGEMSSourceRunSnapshot {
 public:
   /*!
    * \brief Captures source records and primary intervals for one run.
-   *
    * Only CountDriven sources are accepted by this overload.
-   *
    * \param[in] source Source whose current configuration is copied.
    * \param[in] time_window Ordered half-open absolute source interval in ps.
    * \return Owning run snapshot.
-   * \throws GGEMSRecoverable If the time order, population mode, or analytic
-   * source record is invalid.
+   * \throws GGEMSRecoverable If the time order, population mode, or source
+   * record is invalid.
    */
   [[nodiscard]] static auto Create(GGEMSSource const &source,
                                    GGEMSTimeWindow time_window)
@@ -423,16 +419,14 @@ public:
 
   /*!
    * \brief Captures source records and primary intervals for one run.
-   *
    * Only CountDriven sources are accepted by this overload.
-   *
    * \param[in] sources Ordered collection of non-null shared sources.
    * \param[in] source_configuration Non-null immutable configuration with
    * matching source slots.
    * \param[in] time_window Ordered half-open absolute source interval in ps.
    * \return Owning run snapshot.
    * \throws GGEMSRecoverable If time order, source pointers, population mode,
-   * or analytic records are invalid.
+   * or source records are invalid.
    * \throws GGEMSInternal If the retained configuration is null or its slot
    * count disagrees.
    */
@@ -443,9 +437,7 @@ public:
 
   /*!
    * \brief Captures source records and primary intervals for one run.
-   *
    * Requires a matching population plan for ActivityDriven sources.
-   *
    * \param[in] sources Ordered collection of non-null shared sources.
    * \param[in] source_configuration Non-null immutable configuration with
    * matching source slots.
@@ -453,7 +445,7 @@ public:
    * configuration.
    * \return Owning run snapshot.
    * \throws GGEMSRecoverable If time order, source pointers, population mode,
-   * or analytic records are invalid.
+   * or source records are invalid.
    * \throws GGEMSInternal If the retained configuration is null or its slot
    * count disagrees.
    */
@@ -487,8 +479,7 @@ public:
     -> GGEMSSourceRunSnapshot & = default;
 
   /*!
-   * \brief Borrows this run source poses and analytic birth laws.
-   *
+   * \brief Borrows this run source poses and birth laws.
    * \return Source-indexed records carrying the common run window.
    */
   [[nodiscard]] auto GetRecords() const noexcept
@@ -498,7 +489,6 @@ public:
 
   /*!
    * \brief Borrows source intervals within the run population.
-   *
    * \return Run-wide half-open intervals represented by begin and count.
    */
   [[nodiscard]] auto GetRanges() const noexcept
@@ -508,7 +498,6 @@ public:
 
   /*!
    * \brief Borrows per-source population and radioactive-time descriptors.
-   *
    * \return Records parallel to source slots.
    */
   [[nodiscard]] auto GetPopulationRecords() const noexcept
@@ -518,7 +507,6 @@ public:
 
   /*!
    * \brief Borrows primary intervals for radioactive emission groups.
-   *
    * \return Source-local ranges parallel to immutable emission descriptors.
    */
   [[nodiscard]] auto GetGroupRanges() const noexcept
@@ -528,7 +516,6 @@ public:
 
   /*!
    * \brief Reads the common source-emission window.
-   *
    * \return Half-open absolute interval in ps.
    */
   [[nodiscard]] auto GetTimeWindow() const noexcept -> GGEMSTimeWindow {
@@ -537,7 +524,6 @@ public:
 
   /*!
    * \brief Borrows the immutable configuration retained by this snapshot.
-   *
    * \return Reference valid while shared configuration ownership remains.
    */
   [[nodiscard]] auto GetSourceConfiguration() const noexcept
@@ -547,7 +533,6 @@ public:
 
   /*!
    * \brief Borrows packed energy descriptors.
-   *
    * \return Source-indexed descriptors followed by radioactive emission
    * descriptors.
    */
@@ -558,7 +543,6 @@ public:
 
   /*!
    * \brief Borrows the concatenated canonical energy tables.
-   *
    * \return Line energies or bin centers in micro-eV, indexed by descriptor
    * offsets.
    */
@@ -569,7 +553,6 @@ public:
 
   /*!
    * \brief Borrows the concatenated authoring weights.
-   *
    * \return Unnormalized line or bin masses parallel to the energy values.
    */
   [[nodiscard]] auto GetRelativeWeights() const noexcept
@@ -579,7 +562,6 @@ public:
 
   /*!
    * \brief Borrows the concatenated energy-selection bounds.
-   *
    * \return Exclusive cumulative ticket bounds, restarting at each energy law.
    */
   [[nodiscard]] auto GetCumulativeTicketUpperBounds() const noexcept
@@ -589,7 +571,6 @@ public:
 
   /*!
    * \brief Borrows immutable radioactive emission descriptors.
-   *
    * \return Descriptors grouped in source-slot order.
    */
   [[nodiscard]] auto GetEmissionRecords() const noexcept
@@ -599,7 +580,6 @@ public:
 
   /*!
    * \brief Borrows retained per-source radioactive definitions.
-   *
    * \return Source-indexed shared definitions, with null entries for
    * CountDriven.
    */
@@ -610,7 +590,6 @@ public:
 
   /*!
    * \brief Reads the full explicit and sampled primary population.
-   *
    * \return Total number of primaries across all source slots.
    */
   [[nodiscard]] auto GetTotalPrimaryCount() const noexcept -> std::uint64_t {
@@ -619,7 +598,6 @@ public:
 
   /*!
    * \brief Reports whether any source uses radioactive population planning.
-   *
    * \return True if an ActivityDriven mode appears in the population records.
    */
   [[nodiscard]] auto HasActivityDrivenSource() const noexcept -> bool;
@@ -644,7 +622,7 @@ private:
     GGEMSSourceConfigurationSnapshotPtr source_configuration,
     std::uint64_t total_primary_count);
 
-  /*! \brief Captured source poses and analytic birth laws. */
+  /*! \brief Captured source poses and birth laws. */
   std::vector<GGEMSSourceRecord> records_;
 
   /*! \brief Run-wide primary intervals for each source slot. */

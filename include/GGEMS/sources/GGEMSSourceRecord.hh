@@ -22,7 +22,6 @@
 /*!
  * \file
  * \brief Defines canonical host source pose and emission configuration.
- *
  * \author Julien BERT <julien.bert@univ-brest.fr>
  * \author Didier BENOIT <didier.benoit@inserm.fr>
  */
@@ -51,8 +50,7 @@ inline constexpr float k_isotropic_full_sphere_phi_max_rad{
   6.28318530717958647692F};
 
 /*!
- * \brief Stores canonical source pose and analytic birth laws on the host.
- *
+ * \brief Stores canonical source pose and birth laws on the host.
  * The orthonormal axes map local source coordinates into the global frame.
  * Spatial extents are full widths or diameters centered on the local origin.
  * Focused directions aim at a global focus; integer positions are stored in pm.
@@ -85,7 +83,7 @@ struct GGEMSSourceRecord {
   std::int64_t position_z_pm{0LL};
 
   /*!
-   * \brief Device source-kind encoding; current execution supports Analytic.
+   * \brief Device source-kind encoding for analytic or voxelized emission.
    */
   std::uint32_t source_type{ToKernelSourceType(GGEMSSourceType::Analytic)};
 
@@ -129,7 +127,7 @@ struct GGEMSSourceRecord {
   /*! \brief Global z component of the unit local z axis. */
   float axis_z_z{1.0F};
 
-  /*! \brief Device encoding of the local spatial emission shape. */
+  /*! \brief Local analytic shape or Box envelope for a voxel map. */
   std::uint32_t emission_geometry_type{
     ToKernelEmissionGeometryType(GGEMSEmissionGeometryType::Point)};
 

@@ -29,6 +29,9 @@
  */
 
 #include <algorithm>
+#include <array>
+#include <cstring>
+#include <unordered_map>
 
 #include <cstddef>
 #include <cstdint>
@@ -49,6 +52,8 @@
 #include "GGEMS/GGEMSException.hh"
 #include "GGEMS/random/GGEMSRandom.hh"
 #include "GGEMS/sources/GGEMSSourceRecord.hh"
+#include "GGEMS/sources/GGEMSSourceTypes.hh"
+#include "GGEMS/sources/detail/GGEMSVoxelizedSource.hh"
 #include "GGEMS/sources/GGEMSSourceDeviceRecord.hh"
 #include "GGEMS/sources/GGEMSEnergyDistributionRecord.hh"
 #include "GGEMS/sources/GGEMSSourceRunSnapshot.hh"
@@ -100,7 +105,7 @@ using SourceEmissionRange = ggems::core::sources::GGEMSSourceEmissionRange;
 using SourcePopulationRecord =
   ggems::core::sources::GGEMSSourcePopulationRecord;
 
-/*! \brief Packed source pose and analytic birth law uploaded each run. */
+/*! \brief Packed source pose and birth law uploaded each run. */
 using SourceRecord = ggems::core::sources::GGEMSSourceRecord;
 
 /*! \brief Source interval within the concatenated run population. */
@@ -623,6 +628,13 @@ GGEMSTransportWorkload::GGEMSTransportWorkload(
                             voxel_material_labels_buffer_.GetData());
   kernel_->SetArgSVMPointer(argument_index++,
                             voxel_material_ids_buffer_.GetData());
+  UploadVoxelSources(source_configuration);
+  kernel_->SetArgSVMPointer(
+    argument_index++, voxel_source_grids_ ? voxel_source_grids_->GetData()
+                                          : source_records_buffer_.GetData());
+  kernel_->SetArgSVMPointer(
+    argument_index++, voxel_source_aliases_ ? voxel_source_aliases_->GetData()
+                                            : source_records_buffer_.GetData());
   UploadGeometry(volumes, voxelized_data.records, auxiliary);
   if (voxelized_data.material_labels.empty()) {
     ggems::ocl::WriteSVMFromHost(voxel_material_labels_buffer_,
@@ -689,6 +701,65 @@ GGEMSTransportWorkload::GGEMSTransportWorkload(
 
 // -----------------------------------------------------------------------------
 
+auto GGEMSTransportWorkload::UploadVoxelSources(
+  sources::GGEMSSourceConfigurationSnapshot const &configuration) -> void {
+  auto const slots = configuration.GetVoxelizedSources();
+  if (slots.empty()) {
+    return;
+  }
+
+  std::vector<sources::GGEMSVoxelSourceGrid> grids(slots.size());
+  voxel_source_sizes_.resize(slots.size());
+  std::unordered_map<sources::GGEMSVoxelizedSource const *, std::uint32_t>
+    offsets;
+  std::uint32_t count{0U};
+  for (std::size_t index = 0U; index < slots.size(); ++index) {
+    auto const &map = slots[index].map;
+    if (!map) {
+      continue;
+    }
+    auto const [entry, inserted] = offsets.try_emplace(map.get(), count);
+    if (inserted) {
+      if (map->aliases.size() >
+          std::numeric_limits<std::uint32_t>::max() - count) {
+        throw GGEMSRecoverable("Voxel source alias offsets exceed uint32.");
+      }
+      count += static_cast<std::uint32_t>(map->aliases.size());
+    }
+    grids[index] = sources::BuildVoxelSourceGrid(*map, entry->second);
+    voxel_source_sizes_[index] = {map->size[0].value, map->size[1].value,
+                                  map->size[2].value};
+  }
+
+  voxel_source_grids_.emplace(context_->CreateSVMBuffer(ComputeArrayBufferSize(
+    grids.size(), sizeof(sources::GGEMSVoxelSourceGrid))));
+  ggems::ocl::WriteSVMFromHost(*voxel_source_grids_, std::span{grids});
+
+  using Alias = sources::GGEMSVoxelAlias;
+  voxel_source_aliases_.emplace(
+    context_->CreateSVMBuffer(ComputeArrayBufferSize(count, sizeof(Alias))));
+  // Copy directly into disjoint slices without a second host alias table.
+  auto &buffer = *voxel_source_aliases_;
+  buffer.Map(CL_MAP_WRITE);
+  auto destination =
+    std::span{static_cast<std::byte *>(buffer.GetData()),
+              static_cast<std::size_t>(buffer.GetSize().value)};
+  std::uint32_t next{0U};
+  for (std::size_t index = 0U; index < slots.size(); ++index) {
+    auto const &grid = grids[index];
+    if (grid.count == 0U || grid.offset != next) {
+      continue;
+    }
+    auto const bytes = std::as_bytes(std::span{slots[index].map->aliases});
+    std::memcpy(destination.data(), bytes.data(), bytes.size());
+    destination = destination.subspan(bytes.size());
+    next += grid.count;
+  }
+  buffer.Unmap();
+}
+
+// -----------------------------------------------------------------------------
+
 auto GGEMSTransportWorkload::UploadGeometry(
   std::span<geometry::GGEMSAnalyticVolumeRecord const> volumes,
   std::span<geometry::GGEMSVoxelizedVolumeRecord const> voxels,
@@ -728,8 +799,23 @@ auto GGEMSTransportWorkload::ValidateRunConfig(
 
   for (std::size_t index = 0U; index < config.source_records.size(); ++index) {
     auto const &record = config.source_records[index];
-    if (config.source_ranges[index].primary_count == 0ULL ||
-        !particles::IsProcessFree(
+    if (config.source_ranges[index].primary_count == 0ULL) {
+      continue;
+    }
+    bool const voxelized =
+      record.source_type ==
+      sources::ToKernelSourceType(sources::GGEMSSourceType::Voxelized);
+    bool const has_map =
+      !voxel_source_sizes_.empty() && voxel_source_sizes_[index][0] != 0ULL;
+    if (voxelized != has_map ||
+        (voxelized &&
+         voxel_source_sizes_[index] != std::array{record.geometry_size_x_pm,
+                                                  record.geometry_size_y_pm,
+                                                  record.geometry_size_z_pm})) {
+      throw GGEMSRecoverable(std::format(
+        "Source slot {} does not match the initialized voxel map.", index));
+    }
+    if (!particles::IsProcessFree(
           particles::FromKernelParticleType(record.emitted_particle_type))) {
       continue;
     }

@@ -22,14 +22,12 @@
 /*!
  * \file
  * \brief Claims source primaries and executes the selected transport path.
- *
  * Process-free species traverse the host-authored finite World and its
  * analytical and voxelized occurrences and exit geometrically.
  * Other species keep
  * the diagnostic one-meter projection and Killed status until their Processes
  * exist. No interaction, energy loss, time-of-flight update, or secondary is
  * modeled.
- *
  * \author Julien BERT <julien.bert@univ-brest.fr>
  * \author Didier BENOIT <didier.benoit@inserm.fr>
  */
@@ -67,7 +65,6 @@
 /*!
  * \brief Geometry-only history: generic Navigation through the
  * World and its analytical/voxelized occurrences until the World exit.
- *
  * The birth owner is located first. Each iteration performs one accepted
  * Transport transaction from the current owner (query, canonical move, owner
  * update); a World exit completes the history with EscapedWorld. In the
@@ -76,7 +73,6 @@
  * bound, not a silent traversal cap. Exhaustion is reported as unresolved,
  * never as a silent completion. The loop carries no shape
  * intersection code.
- *
  * \param[in] world Immutable device World parameters.
  * \param[in] volume Immutable analytical array or one None record.
  * \param[in] box_pose Single N1 auxiliary view or occurrence descriptors,
@@ -156,26 +152,20 @@ static inline uint GGEMS_TransportGeometry(
   return 1U;
 }
 
-// =============================================================================
-// =============================================================================
-
 /*!
  * \brief Processes one host-partitioned chunk of source primaries.
- *
  * Active workers atomically claim chunk-local indices until the claim reaches
  * total_primary_count. The host supplies a zeroed claim counter, valid buffer
  * capacities, at least worker_count work-items, representable worker indices,
  * and enough uint headroom for the final unsuccessful claim from each worker.
  * Each active worker exclusively owns random_states[worker_id]; dynamic
  * claiming does not fix the primary-to-worker assignment.
- *
  * The run-wide population index is device_primary_offset plus the claimed
  * index. Adding projection_history_offset produces the global primary
  * identity; host preflight proves both additions representable and source
  * ranges contiguous and covering this chunk. The matching half-open source
  * range selects the source slot and source-local index. Birth dispatch is
  * infallible for the validated descriptors.
- *
  * A Process-free species (GGEMS_ParticleIsProcessFree) navigates the World
  * and its analytical occurrences boundary by boundary and commits its final
  * accepted interval before EscapedWorld completion. Outside births and
@@ -185,13 +175,11 @@ static inline uint GGEMS_TransportGeometry(
  * their physical Processes exist. A nonfinite endpoint fails without terminal
  * publication or completion. Energy, time and direction are unchanged in both
  * paths.
- *
  * With observer support enabled, capture selection precedes initialization
  * and optional source/terminal records have zero deposited energy. All
  * observer arguments remain in the signature when support is disabled, but
  * are unused. The private particle state is not returned in a global particle
  * array.
- *
  * \param[in,out] random_states Global host-initialized RNG states, with at
  * least worker_count elements.
  * \param[in,out] counters Global per-launch counters, initialized by the host
@@ -238,6 +226,8 @@ static inline uint GGEMS_TransportGeometry(
  * \param[in] voxelized_volumes Immutable voxelized occurrence array.
  * \param[in] material_labels Concatenated compact local voxel material labels.
  * \param[in] material_palette Concatenated dense scene MaterialID palettes.
+ * \param[in] voxel_grids Immutable global emission grids by source slot.
+ * \param[in] aliases Packed global columns used only by voxelized sources.
  */
 __kernel void particle_stream_transport(
   __global GGEMSRandomState *random_states,
@@ -260,8 +250,9 @@ __kernel void particle_stream_transport(
   __global GGEMSAnalyticVolumeRecord const *volume,
   __global void const *box_pose,
   __global GGEMSVoxelizedVolumeRecord const *voxelized_volumes,
-  __global ushort const *material_labels,
-  __global uint const *material_palette) {
+  __global ushort const *material_labels, __global uint const *material_palette,
+  __global GGEMSVoxelSourceGrid const *voxel_grids,
+  __global GGEMSVoxelAlias const *aliases) {
 
 #if GGEMS_ENABLE_TRANSPORT_OBSERVER == 0
   (void)(observer_config);
@@ -328,7 +319,8 @@ __kernel void particle_stream_transport(
       global_primary_id, source_local_primary_id, selected_source_index, source,
       population, source_emissions, source_emission_ranges,
       energy_distribution_records, energy_values_micro_eV,
-      cumulative_ticket_upper, random_states, worker_id, &particle);
+      cumulative_ticket_upper, voxel_grids, aliases, random_states, worker_id,
+      &particle);
 
 #if GGEMS_ENABLE_TRANSPORT_OBSERVER
     if (capture_history != 0U) {

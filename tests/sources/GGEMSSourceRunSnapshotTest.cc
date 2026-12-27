@@ -59,6 +59,7 @@
 #include "GGEMS/units/GGEMSUnitConversion.hh"
 #include "GGEMS/random/GGEMSRandom.hh"
 #include "GGEMS/random/GGEMSRandomEngine.hh"
+#include "GGEMSVoxelizedSourceFixture.hh"
 
 namespace {
 
@@ -1345,4 +1346,39 @@ TEST(GGEMSSourceRunSnapshot,
         ggems::core::GGEMSTimeWindow{.start_ps = 0ULL, .stop_ps = 1ULL});
     },
     "index 1 is ActivityDriven and requires a planner candidate");
+}
+
+// =============================================================================
+// =============================================================================
+
+TEST(GGEMSSourceRunSnapshot, RejectsStaleVoxelizedNormalization) {
+  using namespace ggems::core;
+  using namespace ggems::units;
+  ggems::test::GGEMSVoxelizedSourceFixture const files;
+  auto const definition =
+    std::make_shared<radioactivity::GGEMSRadionuclideDefinition const>(
+      radioactivity::builtins::BuildF18Radionuclide());
+  auto const source = MakeSource(1U);
+  std::array const slots{source};
+  source->SetVoxelized(files.GetHeaderPath(), "Relative")
+    .SetRadionuclide(definition, 1_Bq, 0U);
+  auto const packed = sources::BuildSourceConfigurationSnapshot(slots);
+  source->SetRadionuclide(definition, 2_Bq, 0U);
+  Random const random = MakePlannerRandom();
+  Planner const planner{slots, random};
+  auto const candidate =
+    planner.BuildCandidate({.start_ps = 0U, .stop_ps = 1'000'000'000'000ULL});
+  EXPECT_THROW(static_cast<void>(sources::BuildSourceRunSnapshot(
+                 slots, packed, candidate.GetPlan())),
+               GGEMSInternal);
+
+  source->SetCountDrivenPopulation(1U);
+  EXPECT_THROW(
+    static_cast<void>(sources::BuildSourceRunSnapshot(slots, packed)),
+    GGEMSInternal);
+  auto const counts = sources::BuildSourceConfigurationSnapshot(slots);
+  source->SetVoxelized(files.GetHeaderPath(), "Relative");
+  EXPECT_THROW(
+    static_cast<void>(sources::BuildSourceRunSnapshot(slots, counts)),
+    GGEMSInternal);
 }

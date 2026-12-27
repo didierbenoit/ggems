@@ -22,7 +22,6 @@
 /*!
  * \file
  * \brief Validates sources for the one-meter diagnostic transport path.
- *
  * \author Julien BERT <julien.bert@univ-brest.fr>
  * \author Didier BENOIT <didier.benoit@inserm.fr>
  */
@@ -42,13 +41,12 @@ inline constexpr std::uint64_t k_diagnostic_projection_distance_pm{
 
 /*!
  * \brief Validates canonical source configurations with nonempty run ranges.
- *
  * Device movement remains FP32; integer output representability belongs to
  * the Observer publication boundary.
- * \param[in] source_records Canonical analytic source records.
+ * \param[in] source_records Canonical source records.
  * \param[in] source_ranges Parallel run-primary ranges; zero-count sources are
  * skipped.
- * \throws GGEMSRecoverable If counts differ or an analytic record is invalid.
+ * \throws GGEMSRecoverable If counts differ or a source record is invalid.
  */
 auto ValidateDiagnosticTransportSources(
   std::span<sources::GGEMSSourceRecord const> source_records,

@@ -22,7 +22,6 @@
 /*!
  * \file
  * \brief Defines the FP32 spatial Source upload record.
- *
  * \author Julien BERT <julien.bert@univ-brest.fr>
  * \author Didier BENOIT <didier.benoit@inserm.fr>
  */
@@ -38,9 +37,21 @@
 
 namespace ggems::core::sources {
 
+struct GGEMSVoxelizedSource;
+struct GGEMSVoxelSourceGrid;
+
+/*!
+ * \brief Packs immutable grid spacing and the unbiased column draw bound.
+ * \param[in] map Validated emission map.
+ * \param[in] offset First alias entry in the workload allocation.
+ * \return Descriptor indexed by source slot on the device.
+ */
+[[nodiscard]] auto BuildVoxelSourceGrid(GGEMSVoxelizedSource const &map,
+                                        std::uint32_t offset) noexcept
+  -> GGEMSVoxelSourceGrid;
+
 /*!
  * \brief Packs source configuration for the OpenCL FP32 spatial pipeline.
- *
  * Mirrors the device GGEMSSourceRecord. Spatial members are binary32 values
  * in pm; absolute time and energy retain their canonical integer units.
  * Canonical host authoring remains in GGEMSSourceRecord.
@@ -73,7 +84,7 @@ struct GGEMSSourceDeviceRecord {
   float position_z_pm{0.0F};
 
   /*!
-   * \brief Device source-kind encoding; current execution supports Analytic.
+   * \brief Device source-kind encoding for analytic or voxelized emission.
    */
   std::uint32_t source_type{ToKernelSourceType(GGEMSSourceType::Analytic)};
 
@@ -117,7 +128,7 @@ struct GGEMSSourceDeviceRecord {
   /*! \brief Global z component of the unit local z axis. */
   float axis_z_z{1.0F};
 
-  /*! \brief Device encoding of the local spatial emission shape. */
+  /*! \brief Local analytic shape or Box envelope for a voxel map. */
   std::uint32_t emission_geometry_type{
     ToKernelEmissionGeometryType(GGEMSEmissionGeometryType::Point)};
 
@@ -161,7 +172,6 @@ struct GGEMSSourceDeviceRecord {
 
 /*!
  * \brief Converts validated canonical source configuration for device upload.
- *
  * \param[in] record Host-validated source configuration.
  * \return Device record with spatial fields rounded once to binary32 pm.
  * \throws GGEMSRecoverable If a focused point's distinct canonical positions

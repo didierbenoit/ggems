@@ -32,11 +32,14 @@
 #include <cstddef>
 #include <cstdint>
 #include <format>
+#include <optional>
 #include <string>
 #include <span>
 
 #include "GGEMS/GGEMSException.hh"
 #include "GGEMS/sources/GGEMSSource.hh"
+#include "GGEMS/sources/detail/GGEMSVoxelizedSource.hh"
+#include "GGEMS/units/GGEMSActivityUnits.hh"
 #include "GGEMS/sources/GGEMSEnergyDistributionRecord.hh"
 #include "GGEMS/sources/GGEMSSourceDescription.hh"
 #include "GGEMS/sources/GGEMSSourceTypes.hh"
@@ -53,7 +56,6 @@
 #include "GGEMS/units/GGEMSAngularUnits.hh"
 #include "GGEMS/units/GGEMSUnitFormatting.hh"
 #include "GGEMS/radioactivity/GGEMSRadionuclideDefinition.hh"
-#include "GGEMS/radioactivity/GGEMSRadionuclideEmission.hh"
 
 namespace ggems::core::sources {
 
@@ -93,6 +95,10 @@ namespace {
  */
 [[nodiscard]] auto DescribeEmission(GGEMSSourceRecord const &record)
   -> std::string {
+  if (record.source_type == ToKernelSourceType(GGEMSSourceType::Voxelized)) {
+    return "Emission: Voxelized";
+  }
+
   GGEMSEmissionGeometryType const geometry_type =
     FromKernelEmissionGeometryType(record.emission_geometry_type);
 
@@ -255,7 +261,34 @@ DescribeEnergy(GGEMSSourceRecord const &source_record,
 // =============================================================================
 // =============================================================================
 
+auto DescribeVoxelSource(GGEMSVoxelizedSource const &map,
+                         std::optional<units::Activity> activity)
+  -> std::string {
+  auto const &dimensions = map.dimensions;
+  auto const &spacing = map.spacing;
+  auto description = std::format(
+    "Grid: {} x {} x {} | Spacing: {} x {} x {} | Active voxels: {} | Unit: {}",
+    dimensions[0], dimensions[1], dimensions[2],
+    units::HumanReadable(spacing[0]), units::HumanReadable(spacing[1]),
+    units::HumanReadable(spacing[2]), map.aliases.size(), map.unit);
+
+  if (activity) {
+    description +=
+      " | Activity at reference time: " + units::HumanReadable(*activity);
+  } else if (map.activity) {
+    description += " | Map integral: " + units::HumanReadable(*map.activity);
+  }
+
+  return description;
+}
+
+// =============================================================================
+// =============================================================================
+
 auto DescribeSource(GGEMSSource const &source) -> std::string {
+  auto const &map = source.GetVoxelizedSource();
+  auto const grid = map ? " | " + DescribeVoxelSource(*map, std::nullopt) : "";
+
   if (source.GetPopulationMode() == GGEMSSourcePopulationMode::CountDriven) {
     GGEMSSourceRecord const source_record = source.BuildRecord();
     auto const &energy_distribution = source.GetEnergyDistribution();
@@ -263,8 +296,9 @@ auto DescribeSource(GGEMSSource const &source) -> std::string {
       energy_distribution.BuildRecord(0ULL);
 
     return DescribeSource(
-      source_record, source.GetPrimaryCount(), energy_record,
-      energy_distribution.GetEnergyValuesMicroElectronVolt());
+             source_record, source.GetPrimaryCount(), energy_record,
+             energy_distribution.GetEnergyValuesMicroElectronVolt()) +
+           grid;
   }
 
   GGEMSSourceRecord const source_record = source.BuildExecutionRecord();
@@ -283,7 +317,7 @@ auto DescribeSource(GGEMSSource const &source) -> std::string {
     ggems::units::HumanReadable(configuration.activity_at_reference_time),
     ggems::units::HumanReadable(
       ggems::units::TimePoint{.value = configuration.reference_time_ps}),
-    radionuclide.GetEmissions().size(), DescribeEmission(source_record),
+    radionuclide.GetEmissions().size(), DescribeEmission(source_record) + grid,
     DescribeAngularDistribution(source_record),
     ggems::units::HumanReadableSignedLength(source_record.position_x_pm),
     ggems::units::HumanReadableSignedLength(source_record.position_y_pm),
@@ -353,6 +387,14 @@ auto DescribeSourceRunSlot(std::size_t source_index,
       "Source description index is outside the run snapshot.");
   }
 
+  auto const slots = snapshot.GetSourceConfiguration().GetVoxelizedSources();
+  std::string grid;
+
+  if (!slots.empty() && slots[source_index].map) {
+    auto const &slot = slots[source_index];
+    grid = " | " + DescribeVoxelSource(*slot.map, slot.activity);
+  }
+
   auto const &population = population_records[source_index];
   if (population.population_mode ==
       ToKernelSourcePopulationMode(GGEMSSourcePopulationMode::ActivityDriven)) {
@@ -402,7 +444,7 @@ auto DescribeSourceRunSlot(std::size_t source_index,
         ? " | Particle override: Aionino"
         : "",
       range.primary_count, population.emission_count, groups,
-      DescribeEmission(record), DescribeAngularDistribution(record),
+      DescribeEmission(record) + grid, DescribeAngularDistribution(record),
       DescribeTime(record),
       ggems::units::HumanReadableSignedLength(record.position_x_pm),
       ggems::units::HumanReadableSignedLength(record.position_y_pm),
@@ -410,9 +452,11 @@ auto DescribeSourceRunSlot(std::size_t source_index,
       record.axis_z_x, record.axis_z_y, record.axis_z_z);
   }
 
-  return DescribeSourceRunSlot(
-    source_index, records[source_index], ranges[source_index],
-    energy_records[source_index], snapshot.GetEnergyValuesMicroElectronVolt());
+  return DescribeSourceRunSlot(source_index, records[source_index],
+                               ranges[source_index],
+                               energy_records[source_index],
+                               snapshot.GetEnergyValuesMicroElectronVolt()) +
+         grid;
 }
 
 // =============================================================================

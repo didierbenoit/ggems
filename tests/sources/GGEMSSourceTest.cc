@@ -32,6 +32,9 @@
 #include <cstdint>
 #include <numbers>
 #include <expected>
+#include <filesystem>
+#include <fstream>
+#include <ios>
 #include <limits>
 #include <memory>
 #include <string>
@@ -46,6 +49,10 @@
 #include "GGEMS/GGEMSException.hh"
 #include "GGEMS/particles/GGEMSParticleTypes.hh"
 #include "GGEMS/sources/GGEMSSource.hh"
+#include "GGEMS/sources/GGEMSSourceDescription.hh"
+#include "GGEMS/sources/GGEMSSourceRunSnapshot.hh"
+#include "GGEMS/sources/detail/GGEMSVoxelizedSource.hh"
+#include "GGEMSVoxelizedSourceFixture.hh"
 #include "GGEMS/sources/GGEMSSourceTypes.hh"
 #include "GGEMS/sources/GGEMSSourceRecord.hh"
 #include "GGEMS/units/GGEMSAngularUnits.hh"
@@ -54,6 +61,7 @@
 #include "GGEMS/sources/GGEMSEnergyDistribution.hh"
 #include "GGEMS/sources/GGEMSSourcePopulation.hh"
 #include "GGEMS/units/GGEMSActivityUnits.hh"
+#include "GGEMS/units/GGEMSLengthUnits.hh"
 #include "GGEMS/units/GGEMSUnitConversion.hh"
 
 // =============================================================================
@@ -1401,4 +1409,274 @@ TEST(GGEMSSource, RejectedDirectionMovingFocusedBoxPreservesRecord) {
                ggems::core::GGEMSExceptionBase);
 
   ExpectSourceRecordsEqual(source.BuildRecord(), before);
+}
+
+// =============================================================================
+// =============================================================================
+
+TEST(GGEMSSource, VoxelizedUnitsPreserveSpatialMassAndNormalizeOnlyOnce) {
+  using namespace ggems::core;
+  using namespace ggems::units;
+  ggems::test::GGEMSVoxelizedSourceFixture const files;
+  auto const definition = MakeTestRadionuclide();
+
+  for (std::string_view unit : {"Bq/mL", "Bq/voxel", "Relative"}) {
+    SCOPED_TRACE(unit);
+    sources::GGEMSSource source;
+    source.SetPrimaryCount(17U).SetEnergyMicroElectronVolt(123U);
+    EXPECT_EQ(&source.SetVoxelized(files.GetHeaderPath(), unit), &source);
+    EXPECT_EQ(source.GetPrimaryCount(), 17U);
+    auto const record = source.BuildRecord();
+    EXPECT_EQ(record.source_type,
+              sources::ToKernelSourceType(sources::GGEMSSourceType::Voxelized));
+    EXPECT_EQ(record.energy_micro_eV, 123U);
+
+    ASSERT_TRUE(source.GetVoxelizedSource());
+    auto const &map = *source.GetVoxelizedSource();
+    ASSERT_EQ(map.aliases.size(), 2U);
+    EXPECT_EQ(map.unit, unit);
+    EXPECT_EQ(map.spacing, (std::array{2_mm, 5_mm, 10_mm}));
+    // Each column has 2^32 tickets. Count all paths to each original cell.
+    constexpr auto tickets = 1ULL << 32U;
+    std::array<std::uint64_t, 8> mass{};
+    for (auto const &column : map.aliases) {
+      mass.at(column.flat) += column.threshold;
+      mass.at(column.alternate) += tickets - column.threshold;
+    }
+    EXPECT_EQ(mass, (std::array<std::uint64_t, 8>{0, tickets / 2, 0, 0,
+                                                  3 * tickets / 2, 0, 0, 0}));
+
+    if (unit == "Relative") {
+      EXPECT_FALSE(map.activity);
+      EXPECT_THROW(source.SetRadionuclide(definition), GGEMSRecoverable);
+      source.SetRadionuclide(definition, 100_MBq, 0U);
+    } else {
+      EXPECT_EQ(&source.SetRadionuclide(definition), &source);
+    }
+    auto const population = source.BuildActivityDrivenPopulationConfiguration();
+    EXPECT_EQ(population.reference_time_ps, 0U);
+    // Each 2 x 5 x 10 mm cell occupies 0.1 mL.
+    EXPECT_EQ(population.activity_at_reference_time,
+              unit == "Relative" ? 100_MBq : (unit == "Bq/mL" ? 4_Bq : 40_Bq));
+    auto const description = sources::DescribeSource(source);
+    EXPECT_TRUE(description.contains("Voxelized"));
+    EXPECT_TRUE(description.contains(unit));
+    EXPECT_TRUE(description.contains("2 x 2 x 2"));
+    EXPECT_TRUE(description.contains("Active voxels: 2"));
+    EXPECT_TRUE(description.contains("Spacing:"));
+    EXPECT_TRUE(description.contains("Activity at reference time:"));
+    EXPECT_FALSE(description.contains("Emission: Point"));
+  }
+
+  ggems::test::GGEMSVoxelizedSourceFixture const small{
+    {2, 1, 1}, "1 1 1", std::array{0.0004F, 0.0004F}};
+  sources::GGEMSSource source;
+  source.SetVoxelized(small.GetHeaderPath(), "Bq/voxel")
+    .SetRadionuclide(definition);
+  EXPECT_EQ(source.BuildActivityDrivenPopulationConfiguration()
+              .activity_at_reference_time,
+            1_mBq);
+}
+
+// =============================================================================
+// =============================================================================
+
+TEST(GGEMSSource, VoxelizedConcentrationRoundsHalfMilliBecquerelsUp) {
+  using namespace ggems::core;
+  using namespace ggems::units;
+  auto const definition = MakeTestRadionuclide();
+  std::array const cases{
+    std::pair{std::nextafter(0.5F, 0.0F), 0_mBq},
+    std::pair{0.5F, 1_mBq},
+    std::pair{std::nextafter(0.5F, 1.0F), 1_mBq},
+    std::pair{31.5F, 32_mBq},
+  };
+  for (auto const &[concentration, expected] : cases) {
+    SCOPED_TRACE(concentration);
+    ggems::test::GGEMSVoxelizedSourceFixture const files{
+      {1, 1, 1}, "1 1 1", std::array{concentration}};
+    sources::GGEMSSource source;
+    source.SetVoxelized(files.GetHeaderPath(), "Bq/mL")
+      .SetRadionuclide(definition);
+    EXPECT_EQ(source.BuildActivityDrivenPopulationConfiguration()
+                .activity_at_reference_time,
+              expected);
+  }
+}
+
+// =============================================================================
+// =============================================================================
+
+TEST(GGEMSSource, VoxelizedReconfigurationKeepsOneActivityAuthority) {
+  using namespace ggems::core;
+  using namespace ggems::units;
+  ggems::test::GGEMSVoxelizedSourceFixture const files;
+  auto const path = files.GetHeaderPath();
+  auto const definition = MakeTestRadionuclide();
+  sources::GGEMSSource source;
+  EXPECT_THROW(source.SetRadionuclide(definition), GGEMSRecoverable);
+  source.SetVoxelized(path, "Bq/mL")
+    .SetRadionuclide(definition, 10U)
+    .SetParticleOverride(particles::GGEMSParticleType::Aionino);
+  EXPECT_THROW(source.ValidatePopulationForRunInitialization(
+                 GGEMSTimeWindow{.start_ps = 9U, .stop_ps = 11U}),
+               GGEMSRecoverable);
+  EXPECT_THROW(source.SetRadionuclide(definition, 4_Bq, 10U), GGEMSRecoverable);
+  EXPECT_THROW(source.SetVoxelized(path, "Relative"), GGEMSRecoverable);
+  EXPECT_THROW(source.SetAnalytic(), GGEMSRecoverable);
+  EXPECT_TRUE(
+    source.BuildActivityDrivenPopulationConfiguration().aionino_override);
+
+  source.SetVoxelized(path, "Bq/voxel");
+  auto const population = source.BuildActivityDrivenPopulationConfiguration();
+  EXPECT_EQ(population.activity_at_reference_time, 40_Bq);
+  EXPECT_EQ(population.reference_time_ps, 10U);
+  EXPECT_TRUE(population.aionino_override);
+  source.SetRadionuclide(definition);
+  EXPECT_FALSE(
+    source.BuildActivityDrivenPopulationConfiguration().aionino_override);
+
+  source.SetCountDrivenPopulation(0U)
+    .SetVoxelized(path, "Relative")
+    .SetRadionuclide(definition, 99_Bq, 0U);
+  EXPECT_THROW(source.SetVoxelized(path, "Bq/mL"), GGEMSRecoverable);
+  EXPECT_EQ(source.BuildActivityDrivenPopulationConfiguration()
+              .activity_at_reference_time,
+            99_Bq);
+  source.SetCountDrivenPopulation(8U).SetAnalytic().SetSphereEmissionPicoMeter(
+    4);
+  EXPECT_FALSE(source.GetVoxelizedSource());
+  EXPECT_THROW(source.SetRadionuclide(definition), GGEMSRecoverable);
+}
+
+// =============================================================================
+// =============================================================================
+
+TEST(GGEMSSource, InvalidVoxelizedInputDoesNotReplaceAValidMap) {
+  using namespace ggems::core;
+  using ggems::test::GGEMSVoxelizedSourceFixture;
+  GGEMSVoxelizedSourceFixture const files;
+  auto const path = files.GetHeaderPath();
+  sources::GGEMSSource source;
+  source.SetVoxelized(path, "Bq/mL").SetRadionuclide(MakeTestRadionuclide());
+  auto const original = source.GetVoxelizedSource();
+  auto const reject = [&](std::filesystem::path const &input,
+                          std::string_view unit = "Bq/mL") -> void {
+    EXPECT_THROW(source.SetVoxelized(input, unit), GGEMSRecoverable);
+  };
+  reject(path, "Bq/label");
+  reject(path, "Bq/ml");
+  reject(path, "");
+  for (float value :
+       {-1.0F, std::numeric_limits<float>::quiet_NaN(),
+        std::numeric_limits<float>::infinity(),
+        std::numeric_limits<float>::max(), std::numeric_limits<float>::min()}) {
+    SCOPED_TRACE(value);
+    GGEMSVoxelizedSourceFixture const invalid{
+      {2, 1, 1}, "1 1 1", std::array{1.0F, value}};
+    reject(invalid.GetHeaderPath());
+  }
+  GGEMSVoxelizedSourceFixture const empty{
+    {1, 1, 1}, "2 5 10", std::array{0.0F}};
+  reject(empty.GetHeaderPath());
+
+  std::ifstream input(path);
+  std::string header;
+  ASSERT_TRUE(std::getline(input, header, '\0'));
+  input.close();
+  for (auto const &[field, replacement] :
+       std::array<std::pair<std::string_view, std::string_view>, 14>{
+         {{"NDims = 3", "NDims = 2"},
+          {"MET_FLOAT", "MET_USHORT"},
+          {"BinaryData = True", "BinaryData = False"},
+          {"ByteOrderMSB = False", "ByteOrderMSB = True"},
+          {"CompressedData = False", "CompressedData = True"},
+          {"2 2 2", "0 2 2"},
+          {"2 2 2", "4294967295 4294967295 2"},
+          {"2 5 10", "0.0000000001 5 10"},
+          {"2 5 10", "-2 5 10"},
+          {"2 5 10", "2 5 10\nOffset = 1 0 0"},
+          {"2 5 10", "2 5 10\nPosition = 0 0 1"},
+          {"2 5 10", "2 5 10\nTransformMatrix = 0 1 0 1 0 0 0 0 1"},
+          {"2 5 10", "2 5 10\nElementNumberOfChannels = 2"},
+          {"emission map.raw", "LOCAL"}}}) {
+    SCOPED_TRACE(replacement);
+    auto invalid = header;
+    invalid.replace(header.find(field), field.size(), replacement);
+    ASSERT_TRUE(std::ofstream(path, std::ios::binary) << invalid);
+    reject(path);
+  }
+  ASSERT_TRUE(std::ofstream(path, std::ios::binary) << header);
+  for (auto size : {31U, 33U}) {
+    std::filesystem::resize_file(files.GetRawPath(), size);
+    reject(path);
+  }
+  std::filesystem::remove(files.GetRawPath());
+  reject(path);
+  EXPECT_EQ(source.GetVoxelizedSource(), original);
+  EXPECT_EQ(source.BuildActivityDrivenPopulationConfiguration()
+              .activity_at_reference_time.value,
+            4'000U);
+  EXPECT_NO_THROW(static_cast<void>(source.BuildExecutionRecord()));
+}
+
+// =============================================================================
+// =============================================================================
+
+TEST(GGEMSSource, VoxelizedPoseOwnershipAndFinalization) {
+  using namespace ggems::core;
+  using namespace ggems::units;
+  ggems::test::GGEMSVoxelizedSourceFixture const files;
+  sources::GGEMSSource source;
+  source.SetVoxelized(files.GetHeaderPath(), "Relative");
+  auto const snapshot = sources::BuildSourceRunSnapshot(source);
+  auto const original = sources::DescribeSourceRunSlot(0U, snapshot);
+  EXPECT_TRUE(original.contains("Voxelized"));
+  EXPECT_TRUE(original.contains("Relative"));
+  EXPECT_FALSE(original.contains("Emission: Point"));
+  auto copy = source;
+  sources::GGEMSSource moved{std::move(copy)};
+  sources::GGEMSSource assigned;
+  assigned = moved;
+  sources::GGEMSSource receiver;
+  receiver = std::move(assigned);
+  source.SetAnalytic();
+  EXPECT_FALSE(source.GetVoxelizedSource());
+  ASSERT_TRUE(receiver.GetVoxelizedSource());
+
+  // A 3 mm target is outside the X half width but inside the Y half width.
+  receiver.SetFocusedAngularDistributionPicoMeter(3'000'000'000LL, 0, 0);
+  auto const before = receiver.BuildRecord();
+  EXPECT_THROW(receiver.SetRotation(0_deg, 0_deg, 90_deg), GGEMSRecoverable);
+  ExpectSourceRecordsEqual(receiver.BuildRecord(), before);
+  receiver.SetFixedAngularDistribution().SetDirection(1, 0, 0).SetRotation(
+    90_deg, 90_deg, MakeRadians(std::numbers::pi_v<long double> / 2));
+  auto const rotated = receiver.BuildRecord();
+  EXPECT_FLOAT_EQ(rotated.axis_x_z, -1.0F);
+  EXPECT_FLOAT_EQ(rotated.axis_y_y, 1.0F);
+  EXPECT_FLOAT_EQ(rotated.axis_z_x, 1.0F);
+  receiver.SetOrientation({0, 0, 1}, {0, 1, 0});
+  ExpectSourceFramesEqual(receiver.BuildRecord(), before);
+
+  receiver.FinalizeInitialization();
+  EXPECT_THROW(receiver.SetVoxelized(files.GetHeaderPath(), "Relative"),
+               GGEMSRecoverable);
+  EXPECT_THROW(receiver.SetAnalytic(), GGEMSRecoverable);
+  EXPECT_THROW(receiver.SetPointEmission(), GGEMSRecoverable);
+  EXPECT_THROW(receiver.SetRectangleEmissionPicoMeter(2, 4), GGEMSRecoverable);
+  EXPECT_THROW(receiver.SetEllipseEmissionPicoMeter(2, 4), GGEMSRecoverable);
+  EXPECT_THROW(receiver.SetCircleEmissionPicoMeter(2), GGEMSRecoverable);
+  EXPECT_THROW(receiver.SetBoxEmissionPicoMeter(2, 4, 6), GGEMSRecoverable);
+  EXPECT_THROW(receiver.SetSphereEmissionPicoMeter(2), GGEMSRecoverable);
+  EXPECT_THROW(receiver.SetCylinderEmissionPicoMeter(2, 4), GGEMSRecoverable);
+  EXPECT_THROW(receiver = source, GGEMSRecoverable);
+  EXPECT_THROW(source = std::move(receiver), GGEMSRecoverable);
+  receiver.SetPrimaryCount(0U).SetPositionPicoMeter(1, 2, 3).SetRotation(
+    0_deg, 0_deg, 90_deg);
+  EXPECT_EQ(receiver.GetPrimaryCount(), 0U);
+  EXPECT_EQ(sources::DescribeSourceRunSlot(0U, snapshot), original);
+  source.FinalizeInitialization();
+  EXPECT_THROW(source.SetVoxelized(files.GetHeaderPath(), "Relative"),
+               GGEMSRecoverable);
+  EXPECT_NO_THROW(source.SetCircleEmissionPicoMeter(10));
 }

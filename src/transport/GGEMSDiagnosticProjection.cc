@@ -50,7 +50,7 @@ auto ValidateDiagnosticTransportSources(
   for (std::size_t source_index = 0U; source_index < source_records.size();
        ++source_index) {
     if (source_ranges[source_index].primary_count != 0ULL) {
-      sources::ValidateAnalyticSourceRecord(source_records[source_index]);
+      sources::ValidateSourceRecord(source_records[source_index]);
     }
   }
 }

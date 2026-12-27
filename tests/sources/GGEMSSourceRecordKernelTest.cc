@@ -35,6 +35,7 @@
 #include <format>
 #include <span>
 #include <string>
+#include <type_traits>
 #include <utility>
 
 #include <gtest/gtest.h>
@@ -44,6 +45,7 @@
 #include "GGEMS/opencl/GGEMSOpenCLExternal.hh"
 
 #include "GGEMS/sources/GGEMSSourceDeviceRecord.hh"
+#include "GGEMS/sources/detail/GGEMSVoxelizedSource.hh"
 #include "GGEMS/sources/GGEMSSourceRunRange.hh"
 #include "GGEMS/units/GGEMSBytesUnits.hh"
 #include "GGEMS/opencl/GGEMSOpenCL.hh"
@@ -409,4 +411,84 @@ TEST_F(GGEMSSourceRecordKernelTest, HostAndKernelLayoutsAndValuesMatch) {
   ExpectSourceRecordsEqual(source_records[1U], MakeDeviceSourceRecord());
   EXPECT_EQ(source_ranges[1U].projection_primary_begin, 401ULL);
   EXPECT_EQ(source_ranges[1U].primary_count, 402ULL);
+}
+
+// =============================================================================
+// =============================================================================
+
+TEST_F(GGEMSSourceRecordKernelTest, VoxelizedLayoutsAndValuesMatch) {
+  using Grid = ggems::core::sources::GGEMSVoxelSourceGrid;
+  using Alias = ggems::core::sources::GGEMSVoxelAlias;
+  EXPECT_TRUE(std::is_standard_layout_v<Grid>);
+  EXPECT_TRUE(std::is_trivially_copyable_v<Grid>);
+  EXPECT_TRUE(std::is_standard_layout_v<Alias>);
+  EXPECT_TRUE(std::is_trivially_copyable_v<Alias>);
+  EXPECT_EQ(sizeof(Grid), 36U);
+  EXPECT_EQ(sizeof(Alias), 12U);
+  EXPECT_EQ(alignof(Grid), 4U);
+  EXPECT_EQ(alignof(Alias), 4U);
+
+  std::array<Grid, 2> const grids{
+    Grid{}, Grid{.dimensions = {17U, 23U, 31U},
+                 .spacing_pm = {101.5F, 202.75F, 303.125F},
+                 .offset = 43U,
+                 .count = 7U,
+                 .rejection = 4U}};
+  std::array<Alias, 2> const aliases{
+    Alias{}, Alias{.flat = 37U, .alternate = 123U, .threshold = 0xFEDCBA98U}};
+  std::array<std::uint64_t, 27> const expected{
+    sizeof(Grid),
+    alignof(Grid),
+    offsetof(Grid, dimensions),
+    offsetof(Grid, spacing_pm),
+    offsetof(Grid, offset),
+    offsetof(Grid, count),
+    offsetof(Grid, rejection),
+    sizeof(Grid),
+    sizeof(Alias),
+    alignof(Alias),
+    offsetof(Alias, flat),
+    offsetof(Alias, alternate),
+    offsetof(Alias, threshold),
+    sizeof(Alias),
+    17U,
+    23U,
+    31U,
+    std::bit_cast<std::uint32_t>(101.5F),
+    std::bit_cast<std::uint32_t>(202.75F),
+    std::bit_cast<std::uint32_t>(303.125F),
+    43U,
+    7U,
+    4U,
+    37U,
+    123U,
+    0xFEDCBA98U,
+    ggems::core::sources::ToKernelSourceType(
+      ggems::core::sources::GGEMSSourceType::Voxelized)};
+  std::array<std::uint64_t, expected.size()> actual{};
+  auto &context = GetContext();
+  auto grid_buffer =
+    context.CreateSVMBuffer(ggems::units::Bytes{sizeof(grids)});
+  auto alias_buffer =
+    context.CreateSVMBuffer(ggems::units::Bytes{sizeof(aliases)});
+  auto output = context.CreateSVMBuffer(ggems::units::Bytes{sizeof(actual)});
+  ggems::ocl::WriteSVMFromHost(grid_buffer, std::span{grids});
+  ggems::ocl::WriteSVMFromHost(alias_buffer, std::span{aliases});
+
+  auto const &program =
+    ggems::ocl::GGEMSOpenCL::GetInstance().GetOrCreateProgram(
+      context, std::filesystem::path{GGEMS_TEST_PROBE_ROOT},
+      "source_record_abi_probe",
+      std::format(
+        "-I{}",
+        std::filesystem::path{GGEMS_TEST_KERNEL_ROOT}.generic_string()));
+  ggems::ocl::GGEMSOpenCLKernel kernel{
+    context, program.CreateKernel("voxel_source_abi_probe"),
+    "voxel_source_abi_probe"};
+  kernel.SetArgSVMPointer(0U, grid_buffer.GetData());
+  kernel.SetArgSVMPointer(1U, alias_buffer.GetData());
+  kernel.SetArgSVMPointer(2U, output.GetData());
+  kernel.Run({1U}, {1U});
+  ggems::ocl::ReadSVMToHost(output, std::span{actual});
+  EXPECT_EQ(actual, expected);
 }

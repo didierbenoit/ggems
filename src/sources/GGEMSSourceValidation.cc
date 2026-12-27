@@ -61,7 +61,7 @@ constexpr std::uint64_t k_signed_ordinal_bias{0x8000'0000'0000'0000ULL};
 /*!
  * \brief Extracts the local-to-global basis from the packed record.
  *
- * \param[in] record Analytic source record supplying the stored frame or shape.
+ * \param[in] record Source record supplying the stored frame or shape.
  * \return Source frame with the stored binary32 axes.
  */
 [[nodiscard]] auto BuildRecordFrame(GGEMSSourceRecord const &record) noexcept
@@ -94,7 +94,7 @@ constexpr std::uint64_t k_signed_ordinal_bias{0x8000'0000'0000'0000ULL};
 /*!
  * \brief Computes the largest stretch of the stored xy basis.
  *
- * \param[in] record Analytic source record supplying the stored frame or shape.
+ * \param[in] record Source record supplying the stored frame or shape.
  * \return Square root of the largest eigenvalue of the two-axis Gram matrix.
  */
 [[nodiscard]] auto
@@ -128,7 +128,7 @@ ComputePlanarBasisScale(GGEMSSourceRecord const &record) noexcept
 /*!
  * \brief Bounds a transformed vector component using basis row norms.
  *
- * \param[in] record Analytic source record supplying the stored frame or shape.
+ * \param[in] record Source record supplying the stored frame or shape.
  * \return Largest Euclidean norm of a local-to-global matrix row.
  */
 [[nodiscard]] auto
@@ -443,6 +443,10 @@ auto BuildEmissionBounds(GGEMSSourceRecord const &record)
   long double const rounded_radius_pm = std::ceil(std::nextafter(
     transformed_radius_pm, std::numeric_limits<long double>::infinity()));
 
+  if (rounded_radius_pm >= 0x1p64L) {
+    throw GGEMSRecoverable("The source envelope exceeds the pm range.");
+  }
+
   return {
     .component_radius_pm = static_cast<std::uint64_t>(rounded_radius_pm),
     .half_extent_x_pm = half_x_pm,
@@ -465,13 +469,14 @@ auto IsDefaultFullSphereIsotropicDomain(
 // =============================================================================
 // =============================================================================
 
-auto ValidateAnalyticSourceRecord(GGEMSSourceRecord const &record) -> void {
-  if (!(FromKernelSourceType(record.source_type) ==
-        GGEMSSourceType::Analytic)) {
-    throw GGEMSRecoverable(
-      "Current source sampling supports only Analytic sources.");
-  }
+namespace {
 
+/*!
+ * \brief Validates the shared frame, spatial bounds and angular law.
+ * \param[in] record Analytic shape or voxel envelope to check.
+ * \throws GGEMSRecoverable If any of the birth laws is invalid.
+ */
+auto ValidateEmissionLaws(GGEMSSourceRecord const &record) -> void {
   if (!(IsValidSourceFrame(BuildRecordFrame(record)))) {
     throw GGEMSRecoverable(
       "Source record must contain a finite, orthonormal, right-handed "
@@ -479,12 +484,22 @@ auto ValidateAnalyticSourceRecord(GGEMSSourceRecord const &record) -> void {
   }
 
   GGEMSEmissionBounds const bounds = BuildEmissionBounds(record);
+  if (record.source_type == ToKernelSourceType(GGEMSSourceType::Voxelized) &&
+      !(HasSignedPicoMeterEnvelope(record.position_x_pm,
+                                   bounds.component_radius_pm) &&
+        HasSignedPicoMeterEnvelope(record.position_y_pm,
+                                   bounds.component_radius_pm) &&
+        HasSignedPicoMeterEnvelope(record.position_z_pm,
+                                   bounds.component_radius_pm))) {
+    throw GGEMSRecoverable(
+      "The voxel source envelope exceeds signed pm coordinates.");
+  }
 
   GGEMSAngularDistributionType const distribution_type =
     FromKernelAngularDistributionType(record.angular_distribution_type);
 
   if (!(distribution_type != GGEMSAngularDistributionType::Unknown)) {
-    throw GGEMSRecoverable("Unsupported analytic angular distribution type.");
+    throw GGEMSRecoverable("Unsupported source angular distribution type.");
   }
 
   if (distribution_type == GGEMSAngularDistributionType::Isotropic) {
@@ -513,5 +528,32 @@ auto ValidateAnalyticSourceRecord(GGEMSSourceRecord const &record) -> void {
       record, FromKernelEmissionGeometryType(record.emission_geometry_type),
       bounds);
   }
+}
+} // namespace
+
+// =============================================================================
+// =============================================================================
+
+auto ValidateAnalyticSourceRecord(GGEMSSourceRecord const &record) -> void {
+  if (record.source_type != ToKernelSourceType(GGEMSSourceType::Analytic)) {
+    throw GGEMSRecoverable(
+      "An analytic emission shape requires an analytic source.");
+  }
+  ValidateEmissionLaws(record);
+}
+
+// =============================================================================
+// =============================================================================
+
+auto ValidateSourceRecord(GGEMSSourceRecord const &record) -> void {
+  if (record.source_type == ToKernelSourceType(GGEMSSourceType::Voxelized)) {
+    if (record.emission_geometry_type !=
+        ToKernelEmissionGeometryType(GGEMSEmissionGeometryType::Box)) {
+      throw GGEMSRecoverable("A voxel source requires a box envelope.");
+    }
+    ValidateEmissionLaws(record);
+    return;
+  }
+  ValidateAnalyticSourceRecord(record);
 }
 } // namespace ggems::core::sources

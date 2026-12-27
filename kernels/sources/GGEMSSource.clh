@@ -22,18 +22,15 @@
 /*!
  * \file
  * \brief Samples primary birth states from host-prepared source records.
- *
  * Global and local positions use binary32 picometers, times use unsigned
  * integer picoseconds, and energies use unsigned integer microelectronvolts.
  * Geometry and direction calculations use binary32. The host validates source
  * tags, geometry, frames, focus, table ranges, and array capacities; these
  * helpers do not repeat that validation.
- *
  * Random-state indices select worker-owned buffer elements. A source-local
  * primary index selects an emission range; it does not seed the RNG. These
  * helpers initialize primaries and do not perform navigation, physical
  * interactions, or secondary production.
- *
  * \author Julien BERT <julien.bert@univ-brest.fr>
  * \author Didier BENOIT <didier.benoit@inserm.fr>
  */
@@ -56,12 +53,8 @@
 /*! \brief Binary32 full azimuth angle, in radians. */
 #define GGEMS_SOURCE_TWO_PI_F 6.28318530717958647692f
 
-// =============================================================================
-// =============================================================================
-
 /*!
  * \brief Recognizes supported volume emission geometries.
- *
  * \param[in] geometry_type Emission-geometry tag from the source record.
  * \return One for box, sphere, or cylinder; zero for all other tags.
  */
@@ -71,12 +64,8 @@ static inline uint GGEMS_SourceIsVolumeGeometry(uint geometry_type) {
          geometry_type == GGEMS_EMISSION_GEOMETRY_TYPE_CYLINDER;
 }
 
-// =============================================================================
-// =============================================================================
-
 /*!
  * \brief Samples a planar offset in the source frame.
- *
  * Uses x/y uniform components for a rectangle or ellipse; z/w are ignored.
  * Rectangle sizes are full widths and ellipse sizes are full diameters. The
  * area-uniform ellipse transform uses
@@ -84,7 +73,6 @@ static inline uint GGEMS_SourceIsVolumeGeometry(uint geometry_type) {
  * (x,y) = (a\sqrt{u_x}\cos(2\pi u_y),\; b\sqrt{u_x}\sin(2\pi u_y)),
  * \f]
  * where a and b are half the stored diameters. No RNG state is accessed.
- *
  * \param[in] source Host-validated source record in global memory.
  * \param[in] random_values Supplied dimensionless uniform components in [0, 1).
  * \return Binary32 local x/y offset in picometers; zero for other geometry
@@ -119,14 +107,12 @@ GGEMS_SourceSampleLocalPosition(__global GGEMSSourceRecord const *source,
 
 /*!
  * \brief Samples a volume offset in the source frame.
- *
  * Uses x/y/z uniform components; w is ignored. Box sizes are full widths. A
  * sphere uses radius \f$R u_x^{1/3}\f$, cosine \f$1-2u_y\f$, and azimuth
  * \f$2\pi u_z\f$, where R is half geometry_size_x_pm. A cylinder uses radius
  * \f$R\sqrt{u_x}\f$, azimuth \f$2\pi u_y\f$, and axial offset \f$H(u_z-1/2)\f$,
  * where H is geometry_size_z_pm. These radial laws sample volume uniformly
  * before floating-point rounding. No RNG state is accessed.
- *
  * \param[in] source Host-validated source record in global memory.
  * \param[in] random_values Supplied dimensionless uniform components in [0, 1).
  * \return Binary32 local x/y/z offset in picometers; zero for other geometry
@@ -171,27 +157,15 @@ GGEMS_SourceSampleLocalVolumePosition(__global GGEMSSourceRecord const *source,
   return (float3)(0.0f, 0.0f, 0.0f);
 }
 
-// =============================================================================
-// =============================================================================
-
 /*!
  * \brief Maps a sampled local offset to FP32 global coordinates.
- *
- * Planar and volume shapes share the stored local-to-global transform.
- * No integer rounding, saturation, or RNG access occurs here.
- *
  * \param[in] source Host-validated source record in global memory.
- * \param[in] random_values Supplied dimensionless uniform components in [0, 1).
+ * \param[in] local_position Source-frame displacement in binary32 picometers.
  * \return Global position in binary32 picometers.
  */
 static inline float3
-GGEMS_SourceSamplePositionFromUniforms(__global GGEMSSourceRecord const *source,
-                                       float4 random_values) {
-  float3 const local_position =
-    GGEMS_SourceIsVolumeGeometry(source->emission_geometry_type) != 0U
-      ? GGEMS_SourceSampleLocalVolumePosition(source, random_values)
-      : (float3)(GGEMS_SourceSampleLocalPosition(source, random_values), 0.0f);
-
+GGEMS_SourceGlobalPosition(__global GGEMSSourceRecord const *source,
+                           float3 local_position) {
   float3 const displacement = (float3)(source->axis_x_x * local_position.x +
                                          source->axis_y_x * local_position.y +
                                          source->axis_z_x * local_position.z,
@@ -207,21 +181,95 @@ GGEMS_SourceSamplePositionFromUniforms(__global GGEMSSourceRecord const *source,
          displacement;
 }
 
-// =============================================================================
-// =============================================================================
+/*!
+ * \brief Maps analytic variates to global birth coordinates.
+ * \param[in] source Host-validated source record in global memory.
+ * \param[in] random_values Supplied dimensionless uniform components in [0, 1).
+ * \return Global position in binary32 picometers.
+ */
+static inline float3
+GGEMS_SourceSamplePositionFromUniforms(__global GGEMSSourceRecord const *source,
+                                       float4 random_values) {
+  float3 const local_position =
+    GGEMS_SourceIsVolumeGeometry(source->emission_geometry_type) != 0U
+      ? GGEMS_SourceSampleLocalVolumePosition(source, random_values)
+      : (float3)(GGEMS_SourceSampleLocalPosition(source, random_values), 0.0f);
+
+  return GGEMS_SourceGlobalPosition(source, local_position);
+}
+
+/*!
+ * \brief Maps an X-fastest voxel and independent offsets to a global birth.
+ * Center the indices in integer arithmetic before rounding to binary32.
+ * The signed difference fits in 32 bits for every positive uint dimension.
+ * Subtract the remaining half cell on each odd axis.
+ * \param[in] source Global record supplying the grid center and frame.
+ * \param[in] grid Immutable global grid for this source.
+ * \param[in] flat Selected zero-based index in the original image.
+ * \param[in] offsets Independent X, Y, and Z fractions in [0, 1).
+ * \return Global position in binary32 picometers.
+ */
+static inline float3
+GGEMS_SourceVoxelPosition(__global GGEMSSourceRecord const *source,
+                          __global GGEMSVoxelSourceGrid const *grid, uint flat,
+                          float3 offsets) {
+  uint3 const dims = vload3(0, grid->dimensions);
+  uint const row = flat / dims.x;
+  uint3 const index = (uint3)(flat % dims.x, row % dims.y, row / dims.y);
+  int3 const centered = as_int3(index - (dims >> 1U));
+  float3 const cell =
+    convert_float3(centered) - 0.5f * convert_float3(dims & 1U);
+  float3 const spacing = vload3(0, grid->spacing_pm);
+  return GGEMS_SourceGlobalPosition(source, (cell + offsets) * spacing);
+}
+
+/*!
+ * \brief Selects an active voxel and samples its interior.
+ * Keep the rejection loop behind a separate call. Inlining it into the
+ * transport loop produces unresolved boundaries even for analytic point
+ * sources on Intel CPU OpenCL 2026.22 with optimization enabled.
+ * For a voxelized source, multiply a raw word by the number of columns.
+ * Reject low products below 2^32 modulo count so that each high word has
+ * exactly floor(2^32 / count) accepted preimages. An independent raw word
+ * selects one of the two flat indices, followed by three scalar uniforms.
+ * \param[in] source Host-validated source record in global memory.
+ * \param[in] grid Global descriptor for this voxelized slot.
+ * \param[in] aliases Packed global voxel columns.
+ * \param[in,out] random_states Global RNG-state array; the selected element is
+ * exclusively owned.
+ * \param[in] worker_id Valid RNG-state buffer index for this worker.
+ * \return Global xyz position in binary32 picometers with zero padding.
+ */
+static /*! \cond */ __attribute__((noinline)) /*! \endcond */ float4
+GGEMS_SourceSampleVoxelPosition(__global GGEMSSourceRecord const *source,
+                                __global GGEMSVoxelSourceGrid const *grid,
+                                __global GGEMSVoxelAlias const *aliases,
+                                __global GGEMSRandomState *random_states,
+                                uint worker_id) {
+  uint word;
+  do {
+    word = GGEMS_RndmUInt32(random_states, worker_id);
+  } while (word * grid->count < grid->rejection);
+
+  uint const column = mul_hi(word, grid->count);
+  GGEMSVoxelAlias const entry = aliases[grid->offset + column];
+  uint const ticket = GGEMS_RndmUInt32(random_states, worker_id);
+  uint const flat = ticket < entry.threshold ? entry.flat : entry.alternate;
+  float const x = GGEMS_RndmUniform(random_states, worker_id);
+  float const y = GGEMS_RndmUniform(random_states, worker_id);
+  float const z = GGEMS_RndmUniform(random_states, worker_id);
+  float3 const offsets = (float3)(x, y, z);
+  return (float4)(GGEMS_SourceVoxelPosition(source, grid, flat, offsets), 0.0F);
+}
 
 /*!
  * \brief Samples a binary32 global birth position.
- *
  * Explicit padding keeps the sampled coordinates together across vectorized
  * branches on Intel CPUs. Only xyz enters the particle and direction law.
- *
- * A point consumes no random numbers. Every other geometry consumes one
- * GGEMS_RndmUniform4 call, including components unused by the selected
- * geometry. See GGEMS_SourceSamplePositionFromUniforms for the shared
- * transform.
- *
+ * A point consumes no draws. Other analytic shapes use one vector draw.
  * \param[in] source Host-validated source record in global memory.
+ * \param[in] grid Global descriptor for this slot, null for analytic sources.
+ * \param[in] aliases Packed global voxel columns, unused for analytic sources.
  * \param[in,out] random_states Global RNG-state array; the selected element is
  * exclusively owned.
  * \param[in] worker_id Valid RNG-state buffer index for this worker.
@@ -229,8 +277,15 @@ GGEMS_SourceSamplePositionFromUniforms(__global GGEMSSourceRecord const *source,
  */
 static inline float4
 GGEMS_SourceSamplePosition(__global GGEMSSourceRecord const *source,
+                           __global GGEMSVoxelSourceGrid const *grid,
+                           __global GGEMSVoxelAlias const *aliases,
                            __global GGEMSRandomState *random_states,
                            uint worker_id) {
+  if (grid != 0) {
+    return GGEMS_SourceSampleVoxelPosition(source, grid, aliases, random_states,
+                                           worker_id);
+  }
+
   if (source->emission_geometry_type == GGEMS_EMISSION_GEOMETRY_TYPE_POINT) {
     return (float4)(source->position_x_pm, source->position_y_pm,
                     source->position_z_pm, 0.0F);
@@ -242,15 +297,10 @@ GGEMS_SourceSamplePosition(__global GGEMSSourceRecord const *source,
                   0.0F);
 }
 
-// =============================================================================
-// =============================================================================
-
 /*!
  * \brief Checks the stored bounds for the full-sphere special case.
- *
  * Uses exact floating-point equality and does not check the
  * angular-distribution tag.
- *
  * \param[in] source Host-validated source record in global memory.
  * \return One when the cosine bounds are -1 and +1 and the azimuth bounds are 0
  * and GGEMS_SOURCE_TWO_PI_F; zero otherwise.
@@ -263,18 +313,13 @@ GGEMS_SourceUsesDefaultFullSphere(__global GGEMSSourceRecord const *source) {
          source->isotropic_phi_max_rad == GGEMS_SOURCE_TWO_PI_F;
 }
 
-// =============================================================================
-// =============================================================================
-
 /*!
  * \brief Constructs a dimensionless global birth direction.
- *
  * Fixed emission returns axis_z verbatim, without normalization. Isotropic
  * emission uses x/y uniform components for cosine and azimuth; z/w are ignored.
  * The full-sphere special case samples in global axes. Restricted bounds sample
  * cosine and azimuth uniformly in the stored source frame, rotate with the
  * stored axes, and normalize.
- *
  * Every other tag follows the focused branch. It forms the binary32
  * focus-minus-position difference and evaluates
  * \f[
@@ -285,7 +330,6 @@ GGEMS_SourceUsesDefaultFullSphere(__global GGEMSSourceRecord const *source) {
  * can still produce a zero difference for an extended source; the resulting
  * invalid direction is reported by the transport path without repair.
  * It does not access RNG state.
- *
  * \param[in] source Host-validated source record in global memory.
  * \param[in] sampled_position Sampled global position in binary32 picometers.
  * \param[in] random_values Supplied dimensionless uniform components in [0, 1).
@@ -355,17 +399,12 @@ static inline float3 GGEMS_SourceSampleDirectionFromUniforms(
   return normalize(delta / scale);
 }
 
-// =============================================================================
-// =============================================================================
-
 /*!
  * \brief Samples a direction using the worker RNG only for isotropic emission.
- *
  * Isotropic emission consumes one GGEMS_RndmUniform4 call. Fixed and focused
  * emission consume no random numbers. See
  * GGEMS_SourceSampleDirectionFromUniforms for normalization and focus
  * preconditions.
- *
  * \param[in] source Host-validated source record in global memory.
  * \param[in] sampled_position Sampled global position in binary32 picometers.
  * \param[in,out] random_states Global RNG-state array; the selected element is
@@ -387,18 +426,13 @@ static inline float3 GGEMS_SourceSampleDirection(
                                                  (float4)(0.0f));
 }
 
-// =============================================================================
-// =============================================================================
-
 /*!
  * \brief Initializes a count-driven primary birth state.
- *
  * The initialized state is alive with generation and local track_id zero,
  * an invalid local parent ID, and invalid navigation/material/region IDs. Time
  * is the stored window start and particle type comes from the source. Draw
  * order is position, direction, then energy; point, fixed/focused, and
  * monoenergetic branches skip their respective draws.
- *
  * \param[in] global_primary_id Global identity assigned to the new primary.
  * \param[in] source Host-validated source record in global memory.
  * \param[in] energy_distribution Host-prepared global energy descriptor with
@@ -407,6 +441,8 @@ static inline float3 GGEMS_SourceSampleDirection(
  * table addressed by the descriptor.
  * \param[in] cumulative_ticket_upper Global exclusive cumulative ticket bounds
  * ending at 2^32 per distribution.
+ * \param[in] grid Global descriptor for this slot, null for analytic sources.
+ * \param[in] aliases Packed global voxel columns, unused for analytic sources.
  * \param[in,out] random_states Global RNG-state array; the selected element is
  * exclusively owned.
  * \param[in] worker_id Valid RNG-state buffer index for this worker.
@@ -418,12 +454,14 @@ static inline void GGEMS_SourceInitializePrimary(
   __global GGEMSEnergyDistributionRecord const *energy_distribution,
   __global ulong const *energy_values_micro_eV,
   __global ulong const *cumulative_ticket_upper,
+  __global GGEMSVoxelSourceGrid const *grid,
+  __global GGEMSVoxelAlias const *aliases,
   __global GGEMSRandomState *random_states, uint worker_id,
   __private GGEMSParticleState *particle) {
   ulong const sampled_time_ps = source->time_start_ps;
 
   float4 const sampled_position =
-    GGEMS_SourceSamplePosition(source, random_states, worker_id);
+    GGEMS_SourceSamplePosition(source, grid, aliases, random_states, worker_id);
 
   float3 const sampled_direction = GGEMS_SourceSampleDirection(
     source, sampled_position.xyz, random_states, worker_id);
@@ -458,12 +496,8 @@ static inline void GGEMS_SourceInitializePrimary(
   particle->energy_micro_eV = sampled_energy_micro_eV;
 }
 
-// =============================================================================
-// =============================================================================
-
 /*!
  * \brief Initializes a primary from an activity-driven emission.
- *
  * The initialized state is alive with generation and local track_id zero, an
  * invalid local parent ID, and invalid navigation/material/region IDs. Consumes
  * one raw word for the conditional radioactive birth time, then samples
@@ -471,7 +505,6 @@ static inline void GGEMS_SourceInitializePrimary(
  * when an empty window makes the time helper return its start. Particle type
  * and monoenergetic fallback come from the emission. Emission populations have
  * already been realized on the host; this helper does not sample their counts.
- *
  * \param[in] global_primary_id Global identity assigned to the new primary.
  * \param[in] source_local_primary_id Source-local primary index; unused by this
  * initializer.
@@ -486,6 +519,8 @@ static inline void GGEMS_SourceInitializePrimary(
  * table addressed by the descriptor.
  * \param[in] cumulative_ticket_upper Global exclusive cumulative ticket bounds
  * ending at 2^32 per distribution.
+ * \param[in] grid Global descriptor for this slot, null for analytic sources.
+ * \param[in] aliases Packed global voxel columns, unused for analytic sources.
  * \param[in,out] random_states Global RNG-state array; the selected element is
  * exclusively owned.
  * \param[in] worker_id Valid RNG-state buffer index for this worker.
@@ -500,6 +535,8 @@ static inline void GGEMS_SourceInitializeActivityDrivenPrimary(
   __global GGEMSEnergyDistributionRecord const *energy_distribution,
   __global ulong const *energy_values_micro_eV,
   __global ulong const *cumulative_ticket_upper,
+  __global GGEMSVoxelSourceGrid const *grid,
+  __global GGEMSVoxelAlias const *aliases,
   __global GGEMSRandomState *random_states, uint worker_id,
   __private GGEMSParticleState *particle) {
   (void)(source_local_primary_id);
@@ -510,7 +547,7 @@ static inline void GGEMS_SourceInitializeActivityDrivenPrimary(
     time_raw_word);
 
   float4 const sampled_position =
-    GGEMS_SourceSamplePosition(source, random_states, worker_id);
+    GGEMS_SourceSamplePosition(source, grid, aliases, random_states, worker_id);
 
   float3 const sampled_direction = GGEMS_SourceSampleDirection(
     source, sampled_position.xyz, random_states, worker_id);
@@ -544,24 +581,19 @@ static inline void GGEMS_SourceInitializeActivityDrivenPrimary(
   particle->energy_micro_eV = sampled_energy_micro_eV;
 }
 
-// =============================================================================
-// =============================================================================
-
 /*!
  * \brief Selects a source emission and initializes one primary.
- *
  * Count-driven mode directly uses energy_distribution_records[source_index].
  * Every other mode searches the population emission slice and selects the first
  * nonempty matching range. Its emission selects the energy descriptor. The
  * caller supplies consistent indices, counts, and array capacities; no bounds
  * checks are performed. A matching emission range is guaranteed by
  * the host-validated source configuration.
- *
  * \param[in] global_primary_id Global identity assigned to the new primary.
  * \param[in] source_local_primary_id Index within this source population, used
  * to select a half-open emission range.
- * \param[in] source_index Source array slot selecting the count-driven energy
- * descriptor, not source_id.
+ * \param[in] source_index Slot selecting the spatial map and count-driven
+ * energy descriptor, independent of source_id.
  * \param[in] source Host-validated source record in global memory.
  * \param[in] population Global population record with dimensionless scaled
  * decay and emission indices.
@@ -575,6 +607,8 @@ static inline void GGEMS_SourceInitializeActivityDrivenPrimary(
  * table addressed by the descriptor.
  * \param[in] cumulative_ticket_upper Global exclusive cumulative ticket bounds
  * ending at 2^32 per distribution.
+ * \param[in] voxel_grids Global emission grids indexed by source slot.
+ * \param[in] aliases Packed global voxel columns shared by both modes.
  * \param[in,out] random_states Global RNG-state array; the selected element is
  * exclusively owned.
  * \param[in] worker_id Valid RNG-state buffer index for this worker.
@@ -590,16 +624,24 @@ static inline void GGEMS_SourceTryInitializePrimary(
   __global GGEMSEnergyDistributionRecord const *energy_distribution_records,
   __global ulong const *energy_values_micro_eV,
   __global ulong const *cumulative_ticket_upper,
+  __global GGEMSVoxelSourceGrid const *voxel_grids,
+  __global GGEMSVoxelAlias const *aliases,
   __global GGEMSRandomState *random_states, uint worker_id,
   __private GGEMSParticleState *particle) {
+  __global GGEMSVoxelSourceGrid const *grid =
+    source->source_type == GGEMS_SOURCE_TYPE_VOXELIZED
+      ? &voxel_grids[source_index]
+      : 0;
+
   if (population->population_mode ==
       GGEMS_SOURCE_POPULATION_MODE_COUNT_DRIVEN) {
     __global GGEMSEnergyDistributionRecord const *energy_distribution =
       &energy_distribution_records[source_index];
 
-    GGEMS_SourceInitializePrimary(
-      global_primary_id, source, energy_distribution, energy_values_micro_eV,
-      cumulative_ticket_upper, random_states, worker_id, particle);
+    GGEMS_SourceInitializePrimary(global_primary_id, source,
+                                  energy_distribution, energy_values_micro_eV,
+                                  cumulative_ticket_upper, grid, aliases,
+                                  random_states, worker_id, particle);
 
     return;
   }
@@ -627,25 +669,21 @@ static inline void GGEMS_SourceTryInitializePrimary(
       GGEMS_SourceInitializeActivityDrivenPrimary(
         global_primary_id, source_local_primary_id, source, population,
         emission, energy_distribution, energy_values_micro_eV,
-        cumulative_ticket_upper, random_states, worker_id, particle);
+        cumulative_ticket_upper, grid, aliases, random_states, worker_id,
+        particle);
 
       return;
     }
   }
 }
 
-// =============================================================================
-// =============================================================================
-
 /*!
  * \brief Reads a diagnostic birth state directly from a source record.
- *
  * Copies the stored position, start time, axis_z direction, energy, and emitted
  * particle type. Despite the helper name, it neither forces nor checks the
  * aionino particle tag. It does not dispatch geometry, angle, or energy laws,
  * consume RNG state, or normalize the direction. Generation and local track ID
  * are zero; the global identity remains independent of the local track ID.
- *
  * \param[in] global_primary_id Global identity assigned to the new primary.
  * \param[in] source_local_primary_id Source-local primary index; unused by this
  * initializer.

@@ -27,13 +27,34 @@
  * \author Didier BENOIT <didier.benoit@inserm.fr>
  */
 
-#include "GGEMS/sources/GGEMSSourceDeviceRecord.hh"
+#include <cstdint>
 
+#include "GGEMS/sources/GGEMSSourceDeviceRecord.hh"
 #include "GGEMS/GGEMSException.hh"
+#include "GGEMS/sources/detail/GGEMSVoxelizedSource.hh"
 #include "GGEMS/sources/GGEMSSourceRecord.hh"
 #include "GGEMS/sources/GGEMSSourceTypes.hh"
 
 namespace ggems::core::sources {
+
+auto BuildVoxelSourceGrid(GGEMSVoxelizedSource const &map,
+                          std::uint32_t offset) noexcept
+  -> GGEMSVoxelSourceGrid {
+  auto const count = static_cast<std::uint32_t>(map.aliases.size());
+
+  return {
+    .dimensions = map.dimensions,
+    .spacing_pm = {static_cast<float>(map.spacing[0].value),
+                   static_cast<float>(map.spacing[1].value),
+                   static_cast<float>(map.spacing[2].value)},
+    .offset = offset,
+    .count = count,
+    .rejection = (0U - count) % count,
+  };
+}
+
+// =============================================================================
+// =============================================================================
 
 auto BuildSourceDeviceRecord(GGEMSSourceRecord const &record)
   -> GGEMSSourceDeviceRecord {

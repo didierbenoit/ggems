@@ -51,11 +51,11 @@
 
 #include "GGEMS/particles/GGEMSParticleTypes.hh"
 #include "GGEMS/radioactivity/GGEMSRadionuclideDefinition.hh"
-#include "GGEMS/radioactivity/GGEMSRadionuclideEmission.hh"
 #include "GGEMS/render/GGEMSParticleTrace.hh"
 #include "GGEMS/render/GGEMSGeometryScene.hh"
 #include "GGEMS/sources/GGEMSEnergyDistributionRecord.hh"
 #include "GGEMS/sources/GGEMSSourceRunSnapshot.hh"
+#include "GGEMS/sources/GGEMSSourceDescription.hh"
 #include "GGEMS/sources/GGEMSSourceTypes.hh"
 #include "GGEMS/sources/GGEMSSourceValidation.hh"
 #include "GGEMS/sources/GGEMSSourcePopulation.hh"
@@ -226,6 +226,8 @@ auto BuildSourceEntries(
   }
 
   auto const &records = source_run_snapshot->GetRecords();
+  auto const maps =
+    source_run_snapshot->GetSourceConfiguration().GetVoxelizedSources();
   auto const &ranges = source_run_snapshot->GetRanges();
   auto const &population_records = source_run_snapshot->GetPopulationRecords();
   auto const &radionuclide_definitions =
@@ -353,7 +355,14 @@ auto BuildSourceEntries(
 
       ImGui::Separator();
 
-      ImGui::Text("Emission: %s", emission_geometry.c_str());
+      if (!maps.empty() && maps[source_index].map) {
+        auto const &slot = maps[source_index];
+        auto const summary =
+          core::sources::DescribeVoxelSource(*slot.map, slot.activity);
+        ImGui::TextWrapped("Emission: Voxelized | %s", summary.c_str());
+      } else {
+        ImGui::Text("Emission: %s", emission_geometry.c_str());
+      }
 
       if (emission_geometry_type ==
           core::sources::GGEMSEmissionGeometryType::Rectangle) {

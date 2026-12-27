@@ -21,7 +21,7 @@
 
 /*!
  * \file
- * \brief Defines Python bindings for GGEMS analytic source configuration.
+ * \brief Defines Python bindings for GGEMS source configuration.
  *
  * \author Julien BERT <julien.bert@univ-brest.fr>
  * \author Didier BENOIT <didier.benoit@inserm.fr>
@@ -42,6 +42,7 @@
 
 #include "GGEMS/particles/GGEMSParticleTypes.hh"
 #include "GGEMS/sources/GGEMSSource.hh"
+#include "GGEMS/sources/GGEMSSourceDescription.hh"
 #include "GGEMS/sources/GGEMSSourceTypes.hh"
 #include "GGEMS/sources/GGEMSSourcePopulation.hh"
 #include "GGEMS/units/GGEMSEnergyUnits.hh"
@@ -70,7 +71,7 @@ auto BindSource(py::module_ &module) -> void {
   // === === ===
   py::class_<GGEMSSource, std::shared_ptr<GGEMSSource>>(
     module, "GGEMSSource",
-    R"doc(Configure an analytic GGEMS particle source.
+    R"doc(Configure an analytic or voxelized GGEMS particle source.
 
 A new source is CountDriven with 4096 primaries. It emits 511 keV Gamma
 particles from a point at the global origin along +Z.
@@ -103,9 +104,31 @@ global origin, and a fixed +Z direction.
     .def("set_analytic", &GGEMSSource::SetAnalytic,
          R"doc(Select the analytic GGEMS source representation.
 
+Keeps the current analytic shape or replaces a voxel map with a point.
+A frozen map or a map supplying parent activity cannot be removed.
+
 Returns:
     GGEMSSource: This source, allowing chained configuration.
 )doc",
+         py::return_value_policy::reference_internal)
+
+    .def("set_voxelized", &GGEMSSource::SetVoxelized,
+         R"doc(Select a centered voxel map without changing the population mode.
+
+The image is independent of navigation geometry. Select the representation
+before initialization. Use set_analytic() before choosing an analytic shape.
+CountDriven uses normalized weights only. For ActivityDriven, load an
+absolute map before calling set_radionuclide() without an activity, or load
+a Relative map and supply the parent activity explicitly.
+
+Args:
+    mhd: 3D MHD header referencing one external little-endian MET_FLOAT RAW.
+    unit: "Bq/voxel", "Bq/mL" or "Relative".
+
+Returns:
+    GGEMSSource: This source, allowing chained configuration.
+)doc",
+         py::arg("mhd"), py::arg("unit"),
          py::return_value_policy::reference_internal)
 
     .def("set_emission_point", &GGEMSSource::SetPointEmission,
@@ -396,6 +419,7 @@ Example:
       },
       R"doc(Configure an ActivityDriven source from a radionuclide definition.
 
+This explicit total applies to analytic sources and Relative maps.
 The radionuclide supplies the emission groups and energy distributions.
 Calling this method clears any diagnostic particle override.
 Activity is specified at reference_time. ActivityDriven sources require a
@@ -418,6 +442,31 @@ Example:
 )doc",
       py::arg("radionuclide"), py::arg("activity"),
       py::arg("activity_unit") = "Bq", py::arg("reference_time") = 0.0,
+      py::arg("time_unit") = "s", py::return_value_policy::reference_internal)
+
+    .def(
+      "set_radionuclide",
+      [](GGEMSSource &self,
+         GGEMSRadionuclideDefinitionHandle const &radionuclide,
+         double reference_time, std::string const &time_unit) -> GGEMSSource & {
+        auto const time = MakeQuantityOrThrow<ggems::units::TimePoint>(
+          reference_time, time_unit);
+        return self.SetRadionuclide(radionuclide.GetDefinition(), time.value);
+      },
+      R"doc(Use the absolute voxel map integral as the parent activity.
+
+Requires a Bq/voxel or Bq/mL map and a nonempty Run schedule. Reconfiguring
+the parent clears the diagnostic particle override.
+
+Args:
+    radionuclide: Definition returned by ggems.radionuclide.load().
+    reference_time: Map reference time, no later than the Run start.
+    time_unit: GGEMS time unit.
+
+Returns:
+    GGEMSSource: This source, allowing chained configuration.
+)doc",
+      py::arg("radionuclide"), py::kw_only(), py::arg("reference_time") = 0.0,
       py::arg("time_unit") = "s", py::return_value_policy::reference_internal)
 
     .def(
@@ -612,6 +661,33 @@ Example:
       py::return_value_policy::reference_internal)
 
     .def(
+      "set_rotation",
+      [](GGEMSSource &self, double rx, double ry, double rz,
+         std::string const &unit) -> GGEMSSource & {
+        return self.SetRotation(
+          MakeQuantityOrThrow<ggems::units::Angle>(rx, unit),
+          MakeQuantityOrThrow<ggems::units::Angle>(ry, unit),
+          MakeQuantityOrThrow<ggems::units::Angle>(rz, unit));
+      },
+      R"doc(Replace the source frame by the absolute rotation Rz * Ry * Rx.
+
+Applies right-handed rotations about global X, Y, then Z. The origin is the
+grid center for a voxelized source. Direction and orientation setters replace
+the same frame. A focused target remains in global coordinates.
+
+Args:
+    rx: Rotation about X.
+    ry: Rotation about Y.
+    rz: Rotation about Z.
+    unit: "deg" or "rad".
+
+Returns:
+    GGEMSSource: This source, allowing chained configuration.
+)doc",
+      py::arg("rx"), py::arg("ry"), py::arg("rz"), py::arg("unit") = "deg",
+      py::return_value_policy::reference_internal)
+
+    .def(
       "set_direction", &GGEMSSource::SetDirection,
       R"doc(Set the source local +Z direction and build the remaining frame automatically.
 
@@ -660,6 +736,11 @@ Example:
     .def(
       "__repr__",
       [](GGEMSSource const &source) -> std::string {
+        if (source.GetVoxelizedSource()) {
+          return std::format("<GGEMSSource {}>",
+                             ggems::core::sources::DescribeSource(source));
+        }
+
         if (source.GetPopulationMode() ==
             ggems::core::sources::GGEMSSourcePopulationMode::ActivityDriven) {
           auto const record = source.BuildExecutionRecord();

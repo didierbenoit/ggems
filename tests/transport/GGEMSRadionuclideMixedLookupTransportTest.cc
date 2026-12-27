@@ -35,6 +35,7 @@
 #include <limits>
 #include <memory>
 #include <span>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -59,6 +60,7 @@
 #include "GGEMS/units/GGEMSActivityUnits.hh"
 #include "GGEMS/units/GGEMSUnitConversion.hh"
 #include "GGEMSOpenCLDeviceInventory.hh"
+#include "GGEMSVoxelizedSourceFixture.hh"
 #include "GGEMS/opencl/GGEMSOpenCL.hh"
 
 namespace {
@@ -642,4 +644,60 @@ TEST_F(GGEMSRadionuclideMixedLookupTransportTest,
             expected_first_stream_second_times);
   EXPECT_EQ(CollectSourceTimes(second_stream_second_report),
             expected_second_stream_second_times);
+}
+
+// =============================================================================
+// =============================================================================
+
+// Each slot emits from a different X interval across three-primary launches.
+// The two active radioactive groups must both select the middle slot's map.
+TEST_F(GGEMSRadionuclideMixedLookupTransportTest,
+       VoxelizedMapsFollowSlotsAcrossEmissionAndChunkBoundaries) {
+  auto sources = MakeSources();
+  ggems::test::GGEMSVoxelizedSourceFixture const left{
+    {3, 1, 1}, "2 1 1", std::array{1.0F, 0.0F, 0.0F}};
+  ggems::test::GGEMSVoxelizedSourceFixture const right{
+    {3, 1, 1}, "2 1 1", std::array{0.0F, 0.0F, 1.0F}};
+  sources.front()
+    ->SetVoxelized(left.GetHeaderPath(), "Relative")
+    .SetPositionPicoMeter(0, 0, 0);
+  sources.at(1)->SetVoxelized(right.GetHeaderPath(), "Relative");
+  auto const random = MakeRandom();
+  Planner planner{sources, random};
+  auto const candidate = planner.BuildCandidate(k_time_window);
+  auto const snapshot = ggems::core::sources::BuildSourceRunSnapshot(
+    sources, ggems::core::sources::BuildSourceConfigurationSnapshot(sources),
+    candidate.GetPlan());
+  auto const total = snapshot.GetTotalPrimaryCount();
+  ASSERT_LE(total, std::numeric_limits<std::uint32_t>::max() / 2U);
+  TransportWorkload workload{GetContext(),
+                             std::filesystem::path{GGEMS_TEST_KERNEL_ROOT},
+                             random,
+                             k_worker_count,
+                             snapshot.GetSourceConfiguration(),
+                             0U,
+                             0U,
+                             static_cast<std::uint32_t>(2U * total),
+                             k_chunk_primary_count};
+  auto config = MakeRunConfig(snapshot, 0U, total);
+  for (auto &record : config.source_records) {
+    record.source_id = 0U;
+  }
+  auto const report = workload.Run(config);
+  ExpectCounters(report, total);
+  RecordProperty("histories", std::to_string(total));
+  auto const births = ExtractSourceRecords(std::span{&report, 1U}, total);
+  ExpectSourceAndGroupLookup(snapshot, births);
+  for (auto const &birth : births) {
+    EXPECT_EQ(birth.position_valid, 1U);
+    if (birth.source_index == 0U) {
+      EXPECT_GE(birth.position_x_pm, -3'000'000'000LL);
+      EXPECT_LE(birth.position_x_pm, -1'000'000'000LL);
+    } else if (birth.source_index == 1U) {
+      EXPECT_GE(birth.position_x_pm, 1'000'000'000LL);
+      EXPECT_LE(birth.position_x_pm, 3'000'000'000LL);
+    } else {
+      EXPECT_EQ(birth.position_x_pm, 0);
+    }
+  }
 }

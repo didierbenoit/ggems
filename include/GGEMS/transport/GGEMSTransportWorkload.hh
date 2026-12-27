@@ -29,6 +29,7 @@
 
 #pragma once
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
@@ -67,7 +68,6 @@ namespace ggems::core::transport {
 
 /*!
  * \brief Owns one workload's run inputs and its assigned primary interval.
- *
  * Source arrays describe the whole run; total_primary_count is only this
  * device's assigned count. A chunk primary index becomes a run-primary index by
  * adding device_primary_offset, then a global history ID by adding
@@ -111,7 +111,6 @@ struct GGEMSTransportRunConfig {
 
 /*!
  * \brief Accumulates per-launch transport diagnostics in host uint64 values.
- *
  * Additive counters sum across launches; max_stack_depth is a maximum. The
  * logical next_primary_id sums assigned chunk counts after checking each device
  * cursor, so it excludes the extra atomic termination probes present in raw
@@ -178,7 +177,6 @@ struct GGEMSObserverLogicalCounters {
 
 /*!
  * \brief Owns accumulated workload diagnostics, captured records, and timings.
- *
  * Timing durations sum the per-launch measurements in canonical ps. Host time
  * measures synchronous launch execution and excludes source upload and later
  * counter/record collection. Kernel and command durations use device profiling.
@@ -236,12 +234,10 @@ struct GGEMSTransportRunReport {
 /*!
  * \brief Checks run arrays and interval consistency against stable source
  * assets.
- *
  * Checks nonzero workload count, contiguous source/group ranges, supported
  * population modes, diagnostic endpoint envelopes, and containment in the
  * source population. Callers own arithmetic representability and stable
  * energy-table consistency.
- *
  * \param[in] config Device assignment with full-run source arrays.
  * \param[in] stable_source_count Number of source slots uploaded during
  * construction.
@@ -265,7 +261,6 @@ auto ValidateTransportRunConfig(GGEMSTransportRunConfig const &config,
 
 /*!
  * \brief Owns persistent OpenCL resources for one device's diagnostic workload.
- *
  * The context is borrowed and must outlive this object. Construction copies
  * stable source assets into owned SVM buffers and initializes one random state
  * per worker. Sequential Run() calls reuse those states and split their
@@ -357,11 +352,9 @@ public:
   /*!
    * \brief Executes a validated device assignment as sequential diagnostic
    * chunks.
-   *
    * Does not call ValidateRunConfig() itself. Caller serializes access and
    * supplies the same stable source layout. Worker RNG states persist across
    * chunks and runs; failures do not rewind them.
-   *
    * \param[in] config Configuration already accepted by ValidateRunConfig().
    * \return Owning counters, captured records, and accumulated launch timings.
    * \throws GGEMSInternal If padded launch geometry, cursor progress, or
@@ -374,7 +367,6 @@ public:
 
   /*!
    * \brief Validates a configuration against this workload stable counts.
-   *
    * \param[in] config Proposed run assignment.
    * \throws GGEMSRecoverable If source arrays, ranges, identities, or canonical
    * source descriptors are invalid.
@@ -383,9 +375,7 @@ public:
 
   /*!
    * \brief Reads the latest raw transport counters from the device.
-   *
    * Requires serialized access after the producing launch completes.
-   *
    * \return One launch uint32 counter record.
    * \throws GGEMSFatal If SVM host access fails.
    */
@@ -393,9 +383,7 @@ public:
 
   /*!
    * \brief Reads the latest raw observer counters from the device.
-   *
    * Requires serialized access after the producing launch completes.
-   *
    * \return One launch uint32 capture counter record.
    * \throws GGEMSFatal If SVM host access fails.
    */
@@ -404,7 +392,6 @@ public:
 
   /*!
    * \brief Copies the bounded prefix of the device diagnostic record buffer.
-   *
    * \param[in] record_count Requested record count, clipped to allocated
    * capacity.
    * \return Owned record copy, empty for zero requested records.
@@ -415,7 +402,6 @@ public:
 
   /*!
    * \brief Reads the number of persistent RNG-backed workers.
-   *
    * \return Configured worker count, independent of the primary population.
    */
   [[nodiscard]] auto GetWorkerCount() const noexcept -> std::uint32_t {
@@ -424,8 +410,16 @@ public:
 
 private:
   /*!
+   * \brief Uploads each shared map once and retains the slot envelopes.
+   * \param[in] configuration Immutable source assets in execution order.
+   * \throws GGEMSRecoverable If the alias offsets cannot be represented.
+   * \throws GGEMSFatal If OpenCL allocation or mapping fails.
+   */
+  auto UploadVoxelSources(
+    sources::GGEMSSourceConfigurationSnapshot const &configuration) -> void;
+
+  /*!
    * \brief Initializes each persistent worker random state through mapped SVM.
-   *
    * \param[in] random Engine supplying state layout and seed.
    * \param[in] random_stream_offset First worker stream identifier.
    * \throws GGEMSRecoverable If random-state initialization rejects the range.
@@ -436,21 +430,18 @@ private:
 
   /*!
    * \brief Clears raw transport counters before a launch.
-   *
    * \throws GGEMSFatal If SVM host access fails.
    */
   auto ResetCountersInSVM() -> void;
 
   /*!
    * \brief Clears raw capture counters before a launch.
-   *
    * \throws GGEMSFatal If SVM host access fails.
    */
   auto ResetObserverCountersInSVM() -> void;
 
   /*!
    * \brief Copies diagnostic selection controls into device-visible storage.
-   *
    * \param[in] observer_config Prepared per-run capture configuration.
    * \throws GGEMSFatal If SVM host access fails.
    */
@@ -483,7 +474,6 @@ private:
 
   /*!
    * \brief Borrowed immutable World used for static source preflight, or null.
-   *
    * The owner (GGEMSRun) keeps the World alive for the workload lifetime.
    */
   geometry::GGEMSWorld const *world_{nullptr};
@@ -521,9 +511,18 @@ private:
   ggems::ocl::GGEMSOpenCLSVMBuffer counters_buffer_;
 
   /*!
-   * \brief Owns SVM storage for per-run source poses and analytic birth laws.
+   * \brief Owns SVM storage for per-run source poses and birth laws.
    */
   ggems::ocl::GGEMSOpenCLSVMBuffer source_records_buffer_;
+
+  /*! \brief Full map widths in pm for checking incoming run records. */
+  std::vector<std::array<std::uint64_t, 3>> voxel_source_sizes_;
+
+  /*! \brief Immutable source-slot grids, absent on analytic-only workloads. */
+  std::optional<ggems::ocl::GGEMSOpenCLSVMBuffer> voxel_source_grids_;
+
+  /*! \brief Immutable alias columns shared by slots using the same map. */
+  std::optional<ggems::ocl::GGEMSOpenCLSVMBuffer> voxel_source_aliases_;
 
   /*!
    * \brief Owns SVM storage for per-run source modes and scaled radioactive

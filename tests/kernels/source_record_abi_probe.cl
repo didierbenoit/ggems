@@ -199,3 +199,56 @@ __kernel void source_record_abi_probe(__global ulong *layout,
   ranges[1].projection_primary_begin = 401UL;
   ranges[1].primary_count = 402UL;
 }
+
+// =============================================================================
+// =============================================================================
+
+/*!
+ * \brief Reports device layout and second-element values for both arrays.
+ *
+ * \param[in] grids Two global voxel source descriptors.
+ * \param[in] aliases Two global alias columns.
+ * \param[out] output Global array of 27 words containing byte sizes,
+ * alignments, offsets, strides, field values, and the voxelized source tag.
+ */
+__kernel void voxel_source_abi_probe(__global GGEMSVoxelSourceGrid const *grids,
+                                     __global GGEMSVoxelAlias const *aliases,
+                                     __global ulong *output) {
+  struct {
+    uchar prefix;
+    GGEMSVoxelSourceGrid record;
+  } grid_alignment;
+  struct {
+    uchar prefix;
+    GGEMSVoxelAlias record;
+  } alias_alignment;
+  __global uchar const *grid = (__global uchar const *)&grids[0];
+  __global uchar const *entry = (__global uchar const *)&aliases[0];
+  output[0] = sizeof(GGEMSVoxelSourceGrid);
+  output[1] = (__private uchar const *)&grid_alignment.record -
+              (__private uchar const *)&grid_alignment;
+  output[2] = (__global uchar const *)&grids[0].dimensions - grid;
+  output[3] = (__global uchar const *)&grids[0].spacing_pm - grid;
+  output[4] = (__global uchar const *)&grids[0].offset - grid;
+  output[5] = (__global uchar const *)&grids[0].count - grid;
+  output[6] = (__global uchar const *)&grids[0].rejection - grid;
+  output[7] = (__global uchar const *)&grids[1] - grid;
+  output[8] = sizeof(GGEMSVoxelAlias);
+  output[9] = (__private uchar const *)&alias_alignment.record -
+              (__private uchar const *)&alias_alignment;
+  output[10] = (__global uchar const *)&aliases[0].flat - entry;
+  output[11] = (__global uchar const *)&aliases[0].alternate - entry;
+  output[12] = (__global uchar const *)&aliases[0].threshold - entry;
+  output[13] = (__global uchar const *)&aliases[1] - entry;
+  for (uint axis = 0U; axis < 3U; ++axis) {
+    output[14U + axis] = grids[1].dimensions[axis];
+    output[17U + axis] = as_uint(grids[1].spacing_pm[axis]);
+  }
+  output[20] = grids[1].offset;
+  output[21] = grids[1].count;
+  output[22] = grids[1].rejection;
+  output[23] = aliases[1].flat;
+  output[24] = aliases[1].alternate;
+  output[25] = aliases[1].threshold;
+  output[26] = GGEMS_SOURCE_TYPE_VOXELIZED;
+}

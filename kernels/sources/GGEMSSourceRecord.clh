@@ -22,7 +22,6 @@
 /*!
  * \file
  * \brief Defines the shared source pose, emission geometry, and direction data.
- *
  * \author Julien BERT <julien.bert@univ-brest.fr>
  * \author Didier BENOIT <didier.benoit@inserm.fr>
  */
@@ -35,10 +34,10 @@
 /*! \brief Unspecified source kind. */
 #define GGEMS_SOURCE_TYPE_UNKNOWN 0U
 
-/*! \brief Analytic source kind used by the current sampler. */
+/*! \brief Analytic emission from the shape in the source record. */
 #define GGEMS_SOURCE_TYPE_ANALYTIC 1U
 
-/*! \brief Reserved voxelized-source kind; no sampler is implemented here. */
+/*! \brief Voxelized emission with a slot-indexed grid and alias table. */
 #define GGEMS_SOURCE_TYPE_VOXELIZED 2U
 
 /*! \brief Reserved phase-space kind; no sampler is implemented here. */
@@ -78,15 +77,13 @@
 #define GGEMS_ANGULAR_DISTRIBUTION_TYPE_FOCUSED 3U
 
 /*!
- * \brief Packs the host-resolved pose and analytic source birth laws.
- *
+ * \brief Packs the host-resolved pose, emission envelope, and angular law.
  * Field order and scalar widths match host GGEMSSourceDeviceRecord. Axis
  * columns map local coordinates to the global frame. The host prepares the
  * frame and validates the shape, angular domain, and focus; device helpers
  * consume those values without repeating that validation. Spatial fields are
  * binary32 values in pm. The record does not imply unconditional direction
  * normalization.
- *
  * Population and energy-table descriptors are separate. Source-array slot
  * indices drive execution lookup; source_id is metadata and is not copied into
  * the current particle record.
@@ -113,7 +110,7 @@ typedef struct GGEMSSourceRecord {
   /*! \brief Global Z coordinate of the source origin in binary32 pm. */
   float position_z_pm;
 
-  /*! \brief Source-kind code; the current sampler uses analytic records. */
+  /*! \brief Source-kind code selecting analytic or voxelized sampling. */
   uint source_type;
 
   /*! \brief Count-driven species code; activity-driven births use emissions. */
@@ -152,7 +149,7 @@ typedef struct GGEMSSourceRecord {
   /*! \brief Global Z component of the host-prepared local Z axis. */
   float axis_z_z;
 
-  /*! \brief Local spatial emission-shape code. */
+  /*! \brief Analytic shape or box envelope for a voxelized source. */
   uint emission_geometry_type;
 
   /*! \brief Emission direction-law code. */
@@ -190,5 +187,35 @@ typedef struct GGEMSSourceRecord {
   /*! \brief Upper local azimuth bound in radians. */
   float isotropic_phi_max_rad;
 } GGEMSSourceRecord;
+
+/*! \brief Locates one immutable emission grid by source array slot. */
+typedef struct GGEMSVoxelSourceGrid {
+  /*! \brief Positive X, Y, and Z cell counts, with X varying fastest. */
+  uint dimensions[3];
+
+  /*! \brief X, Y, and Z voxel widths in binary32 picometers. */
+  float spacing_pm[3];
+
+  /*! \brief First alias entry in the shared array, in entries. */
+  uint offset;
+
+  /*! \brief Number of active cells and alias columns. */
+  uint count;
+
+  /*! \brief Low-product rejection threshold, 2^32 modulo count. */
+  uint rejection;
+} GGEMSVoxelSourceGrid;
+
+/*! \brief Stores two original flat indices and a 32-bit alias split. */
+typedef struct GGEMSVoxelAlias {
+  /*! \brief Cell selected below the threshold. */
+  uint flat;
+
+  /*! \brief Cell selected otherwise, equal to flat for a full column. */
+  uint alternate;
+
+  /*! \brief Exclusive upper bound on the raw ticket selecting flat. */
+  uint threshold;
+} GGEMSVoxelAlias;
 
 #endif

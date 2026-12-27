@@ -21,7 +21,7 @@
 
 /*!
  * \file
- * \brief Implements analytic source authoring and initialization locks.
+ * \brief Implements source authoring and initialization locks.
  *
  * \author Julien BERT <julien.bert@univ-brest.fr>
  * \author Didier BENOIT <didier.benoit@inserm.fr>
@@ -40,6 +40,8 @@
 #include <optional>
 
 #include "GGEMS/GGEMSTimeWindow.hh"
+#include "GGEMS/geometry/GGEMSRotation3D.hh"
+#include "GGEMS/sources/detail/GGEMSVoxelizedSource.hh"
 #include "GGEMS/sources/GGEMSEnergyDistribution.hh"
 #include "GGEMS/sources/GGEMSSource.hh"
 #include "GGEMS/sources/GGEMSSourceTypes.hh"
@@ -89,11 +91,11 @@ auto StoreSourceFrame(GGEMSSourceRecord &record,
  *
  * \param[in,out] record Destination preserved if validation fails.
  * \param[in] candidate Proposed record.
- * \throws GGEMSRecoverable If analytic-record validation fails.
+ * \throws GGEMSRecoverable If source-record validation fails.
  */
 auto CommitValidatedRecord(GGEMSSourceRecord &record,
                            GGEMSSourceRecord candidate) -> void {
-  ValidateAnalyticSourceRecord(candidate);
+  ValidateSourceRecord(candidate);
   record = candidate;
 }
 
@@ -167,7 +169,7 @@ auto GGEMSSource::BuildExecutionRecord() const -> GGEMSSourceRecord {
     record.energy_micro_eV = 0ULL;
   }
 
-  ValidateAnalyticSourceRecord(record);
+  ValidateSourceRecord(record);
   return record;
 }
 
@@ -178,6 +180,7 @@ GGEMSSource::GGEMSSource(GGEMSSource &&other) {
 
   population_configuration_ = std::move(other.population_configuration_);
   record_ = other.record_;
+  voxelized_source_ = other.voxelized_source_;
   energy_distribution_ = std::move(other.energy_distribution_);
 }
 
@@ -193,6 +196,7 @@ auto GGEMSSource::operator=(GGEMSSource const &other) -> GGEMSSource & {
 
   population_configuration_ = std::move(candidate.population_configuration_);
   record_ = candidate.record_;
+  voxelized_source_ = std::move(candidate.voxelized_source_);
   energy_distribution_ = std::move(candidate.energy_distribution_);
   initialization_finalized_ = candidate.initialization_finalized_;
   return *this;
@@ -210,6 +214,7 @@ auto GGEMSSource::operator=(GGEMSSource &&other) -> GGEMSSource & {
 
   population_configuration_ = std::move(other.population_configuration_);
   record_ = other.record_;
+  voxelized_source_ = other.voxelized_source_;
   energy_distribution_ = std::move(other.energy_distribution_);
   initialization_finalized_ = false;
   return *this;
@@ -264,7 +269,39 @@ auto GGEMSSource::SetRadionuclide(
     radionuclide,
   units::Activity activity_at_reference_time, std::uint64_t reference_time_ps)
   -> GGEMSSource & {
+  if (voxelized_source_ && voxelized_source_->activity) {
+    throw GGEMSRecoverable(
+      "An absolute voxel map already supplies the activity. Use Relative "
+      "to specify an explicit total.");
+  }
+
+  return ConfigureRadionuclide(std::move(radionuclide),
+                               activity_at_reference_time, reference_time_ps);
+}
+
+// -----------------------------------------------------------------------------
+
+auto GGEMSSource::SetRadionuclide(
+  std::shared_ptr<radioactivity::GGEMSRadionuclideDefinition const>
+    radionuclide,
+  std::uint64_t reference_time_ps) -> GGEMSSource & {
+  if (!voxelized_source_ || !voxelized_source_->activity) {
+    throw GGEMSRecoverable(
+      "Omitting activity requires a Bq/voxel or Bq/mL source map.");
+  }
+
+  return ConfigureRadionuclide(std::move(radionuclide),
+                               *voxelized_source_->activity, reference_time_ps);
+}
+
+// -----------------------------------------------------------------------------
+
+auto GGEMSSource::ConfigureRadionuclide(
+  std::shared_ptr<radioactivity::GGEMSRadionuclideDefinition const>
+    radionuclide,
+  units::Activity activity, std::uint64_t reference_time_ps) -> GGEMSSource & {
   CheckPopulationConfigurationMutable();
+
   if (radionuclide == nullptr) {
     throw ggems::core::GGEMSRecoverable(
       "ActivityDriven GGEMSSource requires a radionuclide definition.");
@@ -272,7 +309,7 @@ auto GGEMSSource::SetRadionuclide(
 
   population_configuration_ = GGEMSActivityDrivenSourceConfiguration{
     .radionuclide = std::move(radionuclide),
-    .activity_at_reference_time = activity_at_reference_time,
+    .activity_at_reference_time = activity,
     .reference_time_ps = reference_time_ps,
   };
 
@@ -351,22 +388,90 @@ auto GGEMSSource::ValidatePopulationForRunInitialization(
 
 // -----------------------------------------------------------------------------
 
-auto GGEMSSource::SetAnalytic() noexcept -> GGEMSSource & {
-  record_.source_type = ToKernelSourceType(GGEMSSourceType::Analytic);
+auto GGEMSSource::SetAnalytic() -> GGEMSSource & {
+  if (!voxelized_source_) {
+    return *this;
+  }
+
+  CheckPopulationConfigurationMutable();
+
+  if (voxelized_source_->activity &&
+      GetPopulationMode() == GGEMSSourcePopulationMode::ActivityDriven) {
+    throw GGEMSRecoverable("Cannot remove the map supplying parent activity.");
+  }
+
+  auto candidate = record_;
+  candidate.source_type = ToKernelSourceType(GGEMSSourceType::Analytic);
+  candidate.emission_geometry_type =
+    ToKernelEmissionGeometryType(GGEMSEmissionGeometryType::Point);
+  candidate.geometry_size_x_pm = 0ULL;
+  candidate.geometry_size_y_pm = 0ULL;
+  candidate.geometry_size_z_pm = 0ULL;
+
+  CommitValidatedRecord(record_, candidate);
+
+  voxelized_source_.reset();
+
+  return *this;
+}
+
+// -----------------------------------------------------------------------------
+
+auto GGEMSSource::SetVoxelized(std::filesystem::path const &mhd,
+                               std::string_view unit) -> GGEMSSource & {
+  CheckPopulationConfigurationMutable();
+  auto map = LoadVoxelizedSource(mhd, unit);
+  auto *activity = std::get_if<GGEMSActivityDrivenSourceConfiguration>(
+    &population_configuration_);
+  if (activity != nullptr &&
+      map->activity.has_value() !=
+        (voxelized_source_ && voxelized_source_->activity.has_value())) {
+    throw GGEMSRecoverable("Replacing the map cannot change between explicit "
+                           "and inferred activity.");
+  }
+
+  // The box bounds the entire grid for frame and focus checks.
+  auto candidate = record_;
+  candidate.source_type = ToKernelSourceType(GGEMSSourceType::Voxelized);
+  candidate.emission_geometry_type =
+    ToKernelEmissionGeometryType(GGEMSEmissionGeometryType::Box);
+  candidate.geometry_size_x_pm = map->size[0].value;
+  candidate.geometry_size_y_pm = map->size[1].value;
+  candidate.geometry_size_z_pm = map->size[2].value;
+
+  CommitValidatedRecord(record_, candidate);
+
+  if (activity != nullptr && map->activity) {
+    activity->activity_at_reference_time = *map->activity;
+  }
+
+  voxelized_source_ = std::move(map);
+
+  return *this;
+}
+
+// -----------------------------------------------------------------------------
+
+auto GGEMSSource::SetAnalyticShape(GGEMSEmissionGeometryType shape,
+                                   std::array<std::uint64_t, 3> size)
+  -> GGEMSSource & {
+  auto candidate = record_;
+  candidate.emission_geometry_type = ToKernelEmissionGeometryType(shape);
+  candidate.geometry_size_x_pm = size[0];
+  candidate.geometry_size_y_pm = size[1];
+  candidate.geometry_size_z_pm = size[2];
+
+  ValidateAnalyticSourceRecord(candidate);
+
+  record_ = candidate;
+
   return *this;
 }
 
 // -----------------------------------------------------------------------------
 
 auto GGEMSSource::SetPointEmission() -> GGEMSSource & {
-  GGEMSSourceRecord candidate = record_;
-  candidate.emission_geometry_type =
-    ToKernelEmissionGeometryType(GGEMSEmissionGeometryType::Point);
-  candidate.geometry_size_x_pm = 0ULL;
-  candidate.geometry_size_y_pm = 0ULL;
-  candidate.geometry_size_z_pm = 0ULL;
-  CommitValidatedRecord(record_, candidate);
-  return *this;
+  return SetAnalyticShape(GGEMSEmissionGeometryType::Point, {0ULL, 0ULL, 0ULL});
 }
 
 // -----------------------------------------------------------------------------
@@ -374,14 +479,8 @@ auto GGEMSSource::SetPointEmission() -> GGEMSSource & {
 auto GGEMSSource::SetRectangleEmissionPicoMeter(std::uint64_t width_pm,
                                                 std::uint64_t height_pm)
   -> GGEMSSource & {
-  GGEMSSourceRecord candidate = record_;
-  candidate.emission_geometry_type =
-    ToKernelEmissionGeometryType(GGEMSEmissionGeometryType::Rectangle);
-  candidate.geometry_size_x_pm = width_pm;
-  candidate.geometry_size_y_pm = height_pm;
-  candidate.geometry_size_z_pm = 0ULL;
-  CommitValidatedRecord(record_, candidate);
-  return *this;
+  return SetAnalyticShape(GGEMSEmissionGeometryType::Rectangle,
+                          {width_pm, height_pm, 0ULL});
 }
 
 // -----------------------------------------------------------------------------
@@ -389,13 +488,8 @@ auto GGEMSSource::SetRectangleEmissionPicoMeter(std::uint64_t width_pm,
 auto GGEMSSource::SetEllipseEmissionPicoMeter(std::uint64_t diameter_x_pm,
                                               std::uint64_t diameter_y_pm)
   -> GGEMSSource & {
-  GGEMSSourceRecord candidate = record_;
-  candidate.emission_geometry_type =
-    ToKernelEmissionGeometryType(GGEMSEmissionGeometryType::Ellipse);
-  candidate.geometry_size_x_pm = diameter_x_pm;
-  candidate.geometry_size_y_pm = diameter_y_pm;
-  candidate.geometry_size_z_pm = 0ULL;
-  CommitValidatedRecord(record_, candidate);
+  return SetAnalyticShape(GGEMSEmissionGeometryType::Ellipse,
+                          {diameter_x_pm, diameter_y_pm, 0ULL});
   return *this;
 }
 
@@ -412,28 +506,16 @@ auto GGEMSSource::SetBoxEmissionPicoMeter(std::uint64_t width_pm,
                                           std::uint64_t height_pm,
                                           std::uint64_t depth_pm)
   -> GGEMSSource & {
-  GGEMSSourceRecord candidate = record_;
-  candidate.emission_geometry_type =
-    ToKernelEmissionGeometryType(GGEMSEmissionGeometryType::Box);
-  candidate.geometry_size_x_pm = width_pm;
-  candidate.geometry_size_y_pm = height_pm;
-  candidate.geometry_size_z_pm = depth_pm;
-  CommitValidatedRecord(record_, candidate);
-  return *this;
+  return SetAnalyticShape(GGEMSEmissionGeometryType::Box,
+                          {width_pm, height_pm, depth_pm});
 }
 
 // -----------------------------------------------------------------------------
 
 auto GGEMSSource::SetSphereEmissionPicoMeter(std::uint64_t diameter_pm)
   -> GGEMSSource & {
-  GGEMSSourceRecord candidate = record_;
-  candidate.emission_geometry_type =
-    ToKernelEmissionGeometryType(GGEMSEmissionGeometryType::Sphere);
-  candidate.geometry_size_x_pm = diameter_pm;
-  candidate.geometry_size_y_pm = diameter_pm;
-  candidate.geometry_size_z_pm = diameter_pm;
-  CommitValidatedRecord(record_, candidate);
-  return *this;
+  return SetAnalyticShape(GGEMSEmissionGeometryType::Sphere,
+                          {diameter_pm, diameter_pm, diameter_pm});
 }
 
 // -----------------------------------------------------------------------------
@@ -441,14 +523,8 @@ auto GGEMSSource::SetSphereEmissionPicoMeter(std::uint64_t diameter_pm)
 auto GGEMSSource::SetCylinderEmissionPicoMeter(std::uint64_t diameter_pm,
                                                std::uint64_t height_pm)
   -> GGEMSSource & {
-  GGEMSSourceRecord candidate = record_;
-  candidate.emission_geometry_type =
-    ToKernelEmissionGeometryType(GGEMSEmissionGeometryType::Cylinder);
-  candidate.geometry_size_x_pm = diameter_pm;
-  candidate.geometry_size_y_pm = diameter_pm;
-  candidate.geometry_size_z_pm = height_pm;
-  CommitValidatedRecord(record_, candidate);
-  return *this;
+  return SetAnalyticShape(GGEMSEmissionGeometryType::Cylinder,
+                          {diameter_pm, diameter_pm, height_pm});
 }
 
 // -----------------------------------------------------------------------------
@@ -614,6 +690,16 @@ auto GGEMSSource::SetPositionPicoMeter(std::int64_t x_pm, std::int64_t y_pm,
   CommitValidatedRecord(record_, candidate);
 
   return *this;
+}
+
+// -----------------------------------------------------------------------------
+
+auto GGEMSSource::SetRotation(units::Angle rx, units::Angle ry, units::Angle rz)
+  -> GGEMSSource & {
+  auto const rotation = geometry::BuildRotationXYZ(rx, ry, rz);
+  auto const &forward = rotation.axis_z;
+  auto const &up = rotation.axis_y;
+  return SetOrientation({forward.x, forward.y, forward.z}, {up.x, up.y, up.z});
 }
 
 // -----------------------------------------------------------------------------

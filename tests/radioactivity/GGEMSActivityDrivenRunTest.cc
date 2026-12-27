@@ -28,6 +28,8 @@
  */
 
 #include <algorithm>
+#include <array>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
@@ -40,9 +42,14 @@
 #include <gtest/gtest.h>
 
 #include "GGEMSOpenCLDeviceInventory.hh"
+#include "GGEMSVoxelizedSourceFixture.hh"
+#include "GGEMSFP32TestOracle.hh"
+#include "GGEMS/sources/GGEMSSourceDescription.hh"
+#include "GGEMS/units/GGEMSAngularUnits.hh"
 
 #include "GGEMS/GGEMSException.hh"
 #include "GGEMS/GGEMSRun.hh"
+#include "GGEMS/GGEMSTimeWindow.hh"
 #include "GGEMS/geometry/GGEMSBox.hh"
 #include "GGEMS/geometry/GGEMSGeometryTypes.hh"
 #include "GGEMS/geometry/GGEMSWorld.hh"
@@ -63,6 +70,7 @@
 #include "GGEMS/units/GGEMSLengthUnits.hh"
 #include "GGEMS/units/GGEMSUnitConversion.hh"
 #include "GGEMS/opencl/GGEMSOpenCL.hh"
+#include "GGEMS/opencl/GGEMSOpenCLContext.hh"
 
 namespace {
 
@@ -615,4 +623,182 @@ TEST_F(GGEMSActivityDrivenRunTest, ZeroActivityAioninoDoesNotRequireWorld) {
   EXPECT_EQ(snapshot->GetRanges()[0].primary_count, 0U);
   EXPECT_EQ(snapshot->GetRanges()[1].primary_count, 1U);
   EXPECT_EQ(snapshot->GetTotalPrimaryCount(), 1U);
+}
+
+// =============================================================================
+// =============================================================================
+
+TEST_F(GGEMSActivityDrivenRunTest,
+       VoxelizedF18PreservesGroupsAndPublicationAcrossPoseChanges) {
+  using namespace ggems;
+  using namespace ggems::core;
+  using namespace ggems::units;
+  auto const f18 =
+    std::make_shared<radioactivity::GGEMSRadionuclideDefinition const>(
+      radioactivity::builtins::BuildF18Radionuclide());
+  auto source = std::make_shared<sources::GGEMSSource>();
+  {
+    // At 0.1 mL per cell this gives 4096 Bq. Drop both files before upload.
+    test::GGEMSVoxelizedSourceFixture const files{
+      {2, 2, 2},
+      "2 5 10",
+      std::array<float, 8>{0, 10240, 0, 0, 30720, 0, 0, 0}};
+    source->SetVoxelized(files.GetHeaderPath(), "Bq/mL")
+      .SetRadionuclide(f18)
+      .SetIsotropicAngularDistribution()
+      .SetParticleOverride(particles::GGEMSParticleType::Aionino);
+  }
+
+  auto world = std::make_shared<geometry::GGEMSWorld>();
+  world->SetSize(200_mm, 200_mm, 200_mm)
+    .SetMaterial(materials::builtins::BuildBuiltInMaterial("Vacuum"));
+  geometry::GGEMSBox box;
+  box.SetSize(6_mm, 12_mm, 12_mm)
+    .SetPosition(geometry::MakePositionPM(0, 0, -5'000'000'000LL))
+    .SetMaterial(materials::builtins::BuildBuiltInMaterial("Water"));
+  world->AddVolume(box);
+
+  auto observer = MakeObserver();
+  GGEMSRun run;
+  run.SetRandom(MakeRandom());
+  run.SetWorld(world);
+  run.AddSource(source);
+  run.SetObserver(observer);
+  run.SetTimePicoSecond(0, 2 * k_second_ps, k_second_ps);
+  ASSERT_NO_THROW(run.Initialize());
+  auto &context = test::GetSelectedOpenCLContext();
+  auto const allocated = context.GetAllocatedVRAM().value;
+  auto const allocations = context.GetAllocationCountVRAM();
+
+  ASSERT_NO_THROW(run.Run());
+  auto const first = run.CaptureLastRun();
+  auto const description = sources::DescribeSourceRunSlot(0U, first.sources);
+  EXPECT_TRUE(description.contains("Voxelized"));
+  EXPECT_TRUE(description.contains("Bq/mL"));
+  EXPECT_TRUE(description.contains("Aionino"));
+  EXPECT_EQ(observer->GetOverflowCount(), 0U);
+
+  source
+    ->SetPositionPicoMeter(10'000'000'000LL, 20'000'000'000LL, 30'000'000'000LL)
+    .SetRotation(0_deg, 0_deg, 90_deg);
+  ASSERT_NO_THROW(run.Run());
+  auto const second = run.CaptureLastRun();
+  EXPECT_EQ(observer->GetOverflowCount(), 0U);
+  EXPECT_EQ(run.GetCurrentTimePicoSecond(), 2 * k_second_ps);
+  EXPECT_EQ(context.GetAllocatedVRAM().value, allocated);
+  EXPECT_EQ(context.GetAllocationCountVRAM(), allocations);
+  EXPECT_EQ(first.geometry, second.geometry);
+  EXPECT_EQ(&first.sources.GetSourceConfiguration(),
+            &second.sources.GetSourceConfiguration());
+  EXPECT_EQ(first.sources.GetRecords().at(0).position_z_pm, 0);
+  EXPECT_EQ(second.sources.GetRecords().at(0).position_z_pm, 30'000'000'000LL);
+  EXPECT_EQ(sources::DescribeSourceRunSlot(0U, first.sources), description);
+
+  auto const slots =
+    first.sources.GetSourceConfiguration().GetVoxelizedSources();
+  ASSERT_EQ(slots.size(), 1U);
+  EXPECT_EQ(slots.front().map, source->GetVoxelizedSource());
+  EXPECT_EQ(slots.front().activity, 4'096_Bq);
+  auto const aionino =
+    particles::ToKernelParticleType(particles::GGEMSParticleType::Aionino);
+  std::uint64_t offset{};
+  std::uint32_t expected_run{};
+  for (auto const *capture : {&first, &second}) {
+    auto const &snapshot = capture->sources;
+    GGEMSTimeWindow const window{
+      .start_ps = expected_run * k_second_ps,
+      .stop_ps = (expected_run + 1U) * k_second_ps,
+    };
+    EXPECT_EQ(snapshot.GetTimeWindow(), window);
+    auto const total = snapshot.GetTotalPrimaryCount();
+    RecordProperty("histories_" + std::to_string(expected_run),
+                   std::to_string(total));
+    ASSERT_EQ(capture->run_id, expected_run);
+    // F-18 yields sum to 0.97109. At T1/2 = 6584.04 s, either window has
+    // mean 3976..3978. Poisson Chernoff bounds give < 1e-12 over both runs.
+    ASSERT_GE(total, 3'400U);
+    ASSERT_LE(total, 4'500U);
+    ASSERT_EQ(capture->observer_records.size(), 2U * total);
+    EXPECT_EQ(snapshot.GetRadionuclideDefinitions().at(0), f18);
+    auto const &groups = snapshot.GetGroupRanges();
+    ASSERT_EQ(groups.size(), 3U);
+    EXPECT_EQ(groups.front().source_local_primary_begin, 0U);
+    EXPECT_EQ(groups.at(1).source_local_primary_begin,
+              groups.front().primary_count);
+    EXPECT_EQ(groups.back().source_local_primary_begin,
+              groups.front().primary_count + groups.at(1).primary_count);
+    EXPECT_EQ(groups.back().source_local_primary_begin +
+                groups.back().primary_count,
+              total);
+    for (auto const &emission : snapshot.GetEmissionRecords()) {
+      EXPECT_EQ(emission.particle_type, aionino);
+    }
+
+    std::vector<unsigned> seen(total);
+    std::uint64_t lower_cell{};
+    for (auto const &record : capture->observer_records) {
+      auto const local = record.source_local_primary_id;
+      auto &mask = seen.at(local);
+      EXPECT_EQ(record.source_index, 0U);
+      EXPECT_EQ(record.run_id, expected_run);
+      EXPECT_EQ(record.global_primary_id, offset + local);
+      EXPECT_EQ(record.global_particle_id, offset + local);
+      EXPECT_EQ(record.particle_type, aionino);
+      EXPECT_EQ(record.position_valid, 1U);
+      EXPECT_GE(record.time_ps, window.start_ps);
+      EXPECT_LT(record.time_ps, window.stop_ps);
+      if (record.record_kind != k_source_record_kind) {
+        EXPECT_EQ(record.record_kind,
+                  observer::ToKernelObserverRecordKind(
+                    observer::GGEMSObserverRecordKind::Terminal));
+        EXPECT_EQ(record.status,
+                  particles::ToKernelParticleStatus(
+                    particles::GGEMSParticleStatus::EscapedWorld));
+        ASSERT_EQ(mask & 2U, 0U);
+        mask |= 2U;
+        continue;
+      }
+
+      ASSERT_EQ(mask & 1U, 0U);
+      mask |= 1U;
+      if (local < groups.at(1).source_local_primary_begin) {
+        EXPECT_GE(record.energy_micro_eV, 1'440'000ULL);
+        EXPECT_LT(record.energy_micro_eV, 633'900'000'000ULL);
+      } else {
+        EXPECT_EQ(record.energy_micro_eV,
+                  local < groups.back().source_local_primary_begin
+                    ? 14'300'000ULL
+                    : 525'000'000ULL);
+      }
+      // Inverse +90 degree Z rotation. Four ULPs at the 40 mm maximum
+      // account for local multiplication, rotation, translation and export.
+      bool const rotated = expected_run == 1U;
+      auto const x = rotated ? record.position_y_pm - 20'000'000'000LL
+                             : record.position_x_pm;
+      auto const y = rotated ? 10'000'000'000LL - record.position_x_pm
+                             : record.position_y_pm;
+      auto const z = rotated ? record.position_z_pm - 30'000'000'000LL
+                             : record.position_z_pm;
+      auto const band =
+        static_cast<std::int64_t>(4.0 * test::fp32::Ulp(40.0e9)) + 1;
+      EXPECT_LE(std::abs(x), 2'000'000'000LL + band);
+      EXPECT_GE(y, -5'000'000'000LL - band);
+      EXPECT_LE(y, band);
+      EXPECT_LE(std::abs(z), 10'000'000'000LL + band);
+      EXPECT_TRUE((x >= -band && z <= band) || (x <= band && z >= -band));
+      if (z < 0) {
+        ++lower_cell;
+      }
+    }
+    EXPECT_TRUE(std::ranges::all_of(
+      seen, [](unsigned mask) -> bool { return mask == 3U; }));
+    // At N >= 3400, a 0.05 Hoeffding half-width covers both windows with
+    // family error < 2e-7. Require the interval inside 0.25 +/- 0.10.
+    RecordProperty("lower_cell_" + std::to_string(expected_run),
+                   std::to_string(lower_cell));
+    EXPECT_NEAR(static_cast<double>(lower_cell) / static_cast<double>(total),
+                0.25, 0.05);
+    offset += total;
+    ++expected_run;
+  }
 }

@@ -48,6 +48,11 @@
 #include <gtest/gtest.h>
 
 #include "GGEMSFP32TestOracle.hh"
+#include "GGEMSVoxelizedSourceFixture.hh"
+#include "GGEMS/geometry/GGEMSWorld.hh"
+#include "GGEMS/materials/builtins/GGEMSBuiltInMaterials.hh"
+#include "GGEMS/particles/GGEMSParticleTypes.hh"
+#include "GGEMS/units/GGEMSLengthUnits.hh"
 
 #include "GGEMS/observer/GGEMSObserverRecord.hh"
 #include "GGEMS/observer/GGEMSObserverTypes.hh"
@@ -818,4 +823,84 @@ TEST_F(GGEMSSourceSamplingTransportTest,
   EXPECT_EQ(report.counters.overflow_count, 1U);
   EXPECT_EQ(RecordsOfKind(report, ObserverRecordKind::Source).size(), 1U);
   EXPECT_TRUE(RecordsOfKind(report, ObserverRecordKind::Terminal).empty());
+}
+
+// =============================================================================
+// =============================================================================
+
+// All focused rays must leave a bare World at the same global target.
+TEST_F(GGEMSSourceSamplingTransportTest,
+       VoxelizedCountDrivenFocusEscapesStandaloneWorld) {
+  using namespace ggems::units;
+  using namespace ggems::core;
+  ggems::geometry::GGEMSWorld world;
+  world.SetSize(200_mm, 200_mm, 200_mm)
+    .SetMaterial(materials::builtins::BuildBuiltInMaterial("Vacuum"));
+  ggems::test::GGEMSVoxelizedSourceFixture const files;
+  auto source = std::make_shared<sources::GGEMSSource>();
+  constexpr std::int64_t focus_z_pm = 100'000'000'000LL;
+  source->SetVoxelized(files.GetHeaderPath(), "Bq/voxel")
+    .SetPrimaryCount(64U)
+    .SetEmittedParticleType(particles::GGEMSParticleType::Aionino)
+    .SetDiscreteEnergyLines(std::array{40.0, 80.0}, std::array{1.0, 1.0}, "keV")
+    .SetFocusedAngularDistributionPicoMeter(0, 0, focus_z_pm);
+  auto empty = std::make_shared<sources::GGEMSSource>();
+  empty->SetPrimaryCount(0U);
+  auto const snapshot = sources::BuildSourceRunSnapshot(
+    std::array{source, empty, source}, {.start_ps = 101U, .stop_ps = 201U});
+  constexpr std::array<std::uint64_t, 3> counts{64, 0, 64};
+  random::GGEMSRandom engine;
+  engine.SetEngine("philox").SetSeed(12'345U);
+  TransportWorkload workload{Context(),
+                             std::filesystem::path{GGEMS_TEST_KERNEL_ROOT},
+                             engine,
+                             64U,
+                             snapshot.GetSourceConfiguration(),
+                             0U,
+                             0U,
+                             256U,
+                             17U,
+                             &world};
+  auto const report = workload.Run(MakeConfig(snapshot.GetRecords(), counts));
+  EXPECT_EQ(report.counters.consumed_primary_count, 128U);
+  EXPECT_EQ(report.counters.completed_history_count, 128U);
+  EXPECT_EQ(report.counters.escaped_world_count, 128U);
+  EXPECT_EQ(report.counters.outside_world_count, 0U);
+  EXPECT_EQ(report.counters.unresolved_geometry_count, 0U);
+  EXPECT_EQ(report.counters.overflow_count, 0U);
+  EXPECT_EQ(report.logical_observer_counters.overflow_count, 0U);
+  auto const births = RecordsOfKind(report, ObserverRecordKind::Source);
+  ASSERT_EQ(births.size(), 128U);
+
+  // Allow 16 ULPs at the World face for FP32 direction normalization, the
+  // face intersection and the final displacement, plus Observer rounding.
+  auto const budget = (16.0 * ggems::test::fp32::Ulp(focus_z_pm)) + 0.5;
+  std::set<std::uint64_t> ids;
+  std::set<std::uint64_t> energies;
+  for (auto const &birth : births) {
+    ASSERT_TRUE(ids.insert(birth.global_primary_id).second);
+    EXPECT_EQ(birth.source_index, birth.global_primary_id < 64U ? 0U : 2U);
+    EXPECT_EQ(birth.source_local_primary_id, birth.global_primary_id % 64U);
+    EXPECT_EQ(birth.time_ps, 101U);
+    EXPECT_EQ(birth.position_valid, 1U);
+    EXPECT_LE(std::abs(birth.position_x_pm), 2'000'000'000LL);
+    EXPECT_GE(birth.position_y_pm, -5'000'000'000LL);
+    EXPECT_LE(birth.position_y_pm, 0);
+    EXPECT_LE(std::abs(birth.position_z_pm), 10'000'000'000LL);
+    EXPECT_TRUE((birth.position_x_pm >= 0 && birth.position_z_pm <= 0) ||
+                (birth.position_x_pm <= 0 && birth.position_z_pm >= 0));
+    energies.insert(birth.energy_micro_eV);
+    auto const *terminal = FindTerminal(report, birth);
+    ASSERT_NE(terminal, nullptr);
+    EXPECT_EQ(terminal->position_valid, 1U);
+    EXPECT_EQ(terminal->status,
+              particles::ToKernelParticleStatus(
+                particles::GGEMSParticleStatus::EscapedWorld));
+    EXPECT_NEAR(static_cast<double>(terminal->position_x_pm), 0.0, budget);
+    EXPECT_NEAR(static_cast<double>(terminal->position_y_pm), 0.0, budget);
+    EXPECT_NEAR(static_cast<double>(terminal->position_z_pm), focus_z_pm,
+                budget);
+  }
+  EXPECT_EQ(energies,
+            (std::set<std::uint64_t>{40'000'000'000ULL, 80'000'000'000ULL}));
 }

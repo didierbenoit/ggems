@@ -22,7 +22,6 @@
 /*!
  * \file
  * \brief Checks analytic source shapes, angular domains, and focus separation.
- *
  * \author Julien BERT <julien.bert@univ-brest.fr>
  * \author Didier BENOIT <didier.benoit@inserm.fr>
  */
@@ -54,7 +53,6 @@ struct GGEMSEmissionBounds {
 
 /*!
  * \brief Checks whether a symmetric pm interval fits signed coordinates.
- *
  * \param[in] center_pm Signed interval center in pm.
  * \param[in] radius_pm Nonnegative half-width in pm.
  * \return True if both center minus radius and center plus radius fit int64.
@@ -64,11 +62,8 @@ struct GGEMSEmissionBounds {
   -> bool;
 
 /*!
- * \brief Computes conservative support bounds for an analytic shape.
- *
- * The caller supplies dimensions whose expanded radius fits uint64. This helper
- * checks shape dimensions, not the source position envelope.
- *
+ * \brief Computes conservative support bounds for a local emission shape.
+ * Checks shape dimensions and representability of the expanded radius.
  * \param[in] record Source dimensions and finite orientation basis.
  * \return Local half-extents and conservative transformed integer component
  * radius.
@@ -80,7 +75,6 @@ struct GGEMSEmissionBounds {
 
 /*!
  * \brief Recognizes the exact stored full-sphere angular bounds.
- *
  * \param[in] record Source record to inspect.
  * \return True for exact default cosine and azimuth values, regardless of mode.
  */
@@ -90,15 +84,21 @@ IsDefaultFullSphereIsotropicDomain(GGEMSSourceRecord const &record) noexcept
 
 /*!
  * \brief Checks the implemented analytic shape, frame, and angular contracts.
- *
  * Checks source kind, frame, shape dimensions, the Unknown angular sentinel,
  * isotropic domains, and focused-support separation. It does not validate
  * particle kind, energy tables, time order, or the signed global position
  * envelope.
- *
  * \param[in] record Candidate shared source record.
  * \throws GGEMSRecoverable If one of the checked analytic contracts fails.
  */
 auto ValidateAnalyticSourceRecord(GGEMSSourceRecord const &record) -> void;
+
+/*!
+ * \brief Checks the source kind and the corresponding birth laws.
+ * A voxelized source uses the full grid box for signed pm and focus checks.
+ * \param[in] record Candidate analytic or voxelized record.
+ * \throws GGEMSRecoverable If the kind, frame, envelope or angular law fails.
+ */
+auto ValidateSourceRecord(GGEMSSourceRecord const &record) -> void;
 
 } // namespace ggems::core::sources

@@ -140,8 +140,8 @@ inline auto InstrumentStream(std::filesystem::path const &root) -> std::string {
                 "  volatile __global GGEMSTransportCounters *counters,\n"
                 "  __global long *trace) {");
   ReplaceUnique(
-    source, "  __global uint const *material_palette) {",
-    "  __global uint const *material_palette, __global long *trace) {");
+    source, "  __global GGEMSVoxelAlias const *aliases) {",
+    "  __global GGEMSVoxelAlias const *aliases, __global long *trace) {");
   ReplaceUnique(
     source, "counters) != 0U)",
     std::format("counters, trace + {}UL * global_primary_id) != 0U)",
@@ -396,8 +396,11 @@ RunStream(ocl::GGEMSOpenCLContext &context, cl::Program const &program,
   kernel.SetArgSVMPointer(23U, voxel_buffer.GetData());
   kernel.SetArgSVMPointer(24U, label_buffer.GetData());
   kernel.SetArgSVMPointer(25U, palette_buffer.GetData());
+  // Analytic births leave the two voxelized source arguments unused.
+  kernel.SetArgSVMPointer(26U, source_buffer.GetData());
+  kernel.SetArgSVMPointer(27U, source_buffer.GetData());
   if (capture_trace) {
-    kernel.SetArgSVMPointer(26U, trace_buffer.GetData());
+    kernel.SetArgSVMPointer(28U, trace_buffer.GetData());
   }
   kernel.Run({64U}, {64U});
 

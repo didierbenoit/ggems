@@ -31,6 +31,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <span>
 #include <cstddef>
 #include <format>
@@ -42,7 +43,6 @@
 
 #include "GGEMS/GGEMSTimeWindow.hh"
 #include "GGEMS/GGEMSException.hh"
-
 #include "GGEMS/radioactivity/GGEMSRadionuclideDefinition.hh"
 #include "GGEMS/radioactivity/GGEMSRadionuclideEmission.hh"
 #include "GGEMS/sources/GGEMSEnergyDistribution.hh"
@@ -58,6 +58,7 @@
 #include "GGEMS/sources/GGEMSSourceEmissionRecord.hh"
 #include "GGEMS/sources/GGEMSSourceEmissionRange.hh"
 #include "GGEMS/particles/GGEMSParticleTypes.hh"
+#include "GGEMS/units/GGEMSActivityUnits.hh"
 #include "GGEMS/units/GGEMSTimeUnits.hh"
 #include "GGEMS/units/GGEMSUnitConversion.hh"
 
@@ -93,6 +94,9 @@ struct PackedSourceConfiguration {
    */
   std::vector<std::shared_ptr<radioactivity::GGEMSRadionuclideDefinition const>>
     radionuclide_definitions;
+
+  /*! \brief Slot-indexed spatial assets, empty for analytic-only runs. */
+  std::vector<GGEMSVoxelSourceSlot> voxelized_sources;
 };
 
 // =============================================================================
@@ -158,6 +162,14 @@ auto PackSourceConfiguration(std::span<GGEMSSource const *const> sources)
                     source_index));
     }
 
+    if (auto const &map = source->GetVoxelizedSource()) {
+      if (packed.voxelized_sources.empty()) {
+        packed.voxelized_sources.resize(sources.size());
+      }
+
+      packed.voxelized_sources[source_index].map = map;
+    }
+
     if (source->GetPopulationMode() == GGEMSSourcePopulationMode::CountDriven) {
       total_table_count += source->GetEnergyDistribution()
                              .GetEnergyValuesMicroElectronVolt()
@@ -167,6 +179,11 @@ auto PackSourceConfiguration(std::span<GGEMSSource const *const> sources)
 
     auto const configuration =
       source->BuildActivityDrivenPopulationConfiguration();
+
+    if (source->GetVoxelizedSource()) {
+      packed.voxelized_sources[source_index].activity =
+        configuration.activity_at_reference_time;
+    }
 
     auto const emissions = configuration.radionuclide->GetEmissions();
     total_emission_count += emissions.size();
@@ -229,6 +246,31 @@ auto PackSourceConfiguration(std::span<GGEMSSource const *const> sources)
   }
 
   return packed;
+}
+
+// =============================================================================
+// =============================================================================
+
+/*!
+ * \brief Checks map identity and normalization against retained assets.
+ * \param[in] source Current source pose and spatial law.
+ * \param[in] configuration Previously packed assets.
+ * \param[in] index Slot in both inputs.
+ * \param[in] activity Current parent activity, absent for CountDriven.
+ * \throws GGEMSInternal If the map or its normalization changed after packing.
+ */
+auto CheckVoxelSourceSlot(
+  GGEMSSource const &source,
+  GGEMSSourceConfigurationSnapshot const &configuration, std::size_t index,
+  std::optional<units::Activity> activity = std::nullopt) -> void {
+  auto const slots = configuration.GetVoxelizedSources();
+  auto const *map = slots.empty() ? nullptr : slots[index].map.get();
+
+  if (source.GetVoxelizedSource().get() != map ||
+      (map != nullptr && slots[index].activity != activity)) {
+    throw GGEMSInternal(
+      "Source map or activity does not match the retained configuration.");
+  }
 }
 
 // =============================================================================
@@ -340,14 +382,16 @@ GGEMSSourceConfigurationSnapshot::GGEMSSourceConfigurationSnapshot(
   std::vector<std::uint64_t> cumulative_ticket_upper,
   std::vector<GGEMSSourceEmissionRecord> source_emission_records,
   std::vector<std::shared_ptr<radioactivity::GGEMSRadionuclideDefinition const>>
-    radionuclide_definitions)
+    radionuclide_definitions,
+  std::vector<GGEMSVoxelSourceSlot> voxelized_sources)
     : source_count_{source_count},
       energy_distribution_records_{std::move(energy_distribution_records)},
       energy_values_micro_eV_{std::move(energy_values_micro_eV)},
       relative_weights_{std::move(relative_weights)},
       cumulative_ticket_upper_{std::move(cumulative_ticket_upper)},
       source_emission_records_{std::move(source_emission_records)},
-      radionuclide_definitions_{std::move(radionuclide_definitions)} {}
+      radionuclide_definitions_{std::move(radionuclide_definitions)},
+      voxelized_sources_{std::move(voxelized_sources)} {}
 
 // =============================================================================
 // =============================================================================
@@ -364,7 +408,8 @@ auto GGEMSSourceConfigurationSnapshot::Create(GGEMSSource const &source)
       std::move(packed.relative_weights),
       std::move(packed.cumulative_ticket_upper),
       std::move(packed.source_emission_records),
-      std::move(packed.radionuclide_definitions)}};
+      std::move(packed.radionuclide_definitions),
+      std::move(packed.voxelized_sources)}};
 }
 
 // =============================================================================
@@ -397,7 +442,8 @@ auto GGEMSSourceConfigurationSnapshot::Create(
       std::move(packed.relative_weights),
       std::move(packed.cumulative_ticket_upper),
       std::move(packed.source_emission_records),
-      std::move(packed.radionuclide_definitions)}};
+      std::move(packed.radionuclide_definitions),
+      std::move(packed.voxelized_sources)}};
 }
 
 // =============================================================================
@@ -516,6 +562,8 @@ auto GGEMSSourceRunSnapshot::Create(
       ToKernelSourcePopulationMode(population_mode);
 
     if (population_mode == GGEMSSourcePopulationMode::CountDriven) {
+      CheckVoxelSourceSlot(*source, *source_configuration, source_index);
+
       if (!(plan_source.emission_count == 0ULL &&
             plan_definitions[source_index] == nullptr &&
             stable_definitions[source_index] == nullptr)) {
@@ -525,6 +573,10 @@ auto GGEMSSourceRunSnapshot::Create(
     } else {
       auto const activity =
         source->BuildActivityDrivenPopulationConfiguration();
+
+      CheckVoxelSourceSlot(*source, *source_configuration, source_index,
+                           activity.activity_at_reference_time);
+
       if (!(activity.radionuclide != nullptr &&
             activity.radionuclide == plan_definitions[source_index] &&
             activity.radionuclide == stable_definitions[source_index])) {
@@ -632,6 +684,8 @@ auto GGEMSSourceRunSnapshot::Create(
     AppendCountDrivenRunSnapshotEntry(records, ranges, population_records,
                                       total_primary_count, *source,
                                       source_index, time_window);
+
+    CheckVoxelSourceSlot(*source, *source_configuration, source_index);
   }
 
   return GGEMSSourceRunSnapshot{std::move(records),

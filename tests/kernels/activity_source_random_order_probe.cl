@@ -28,6 +28,7 @@
  * \author Didier BENOIT <didier.benoit@inserm.fr>
  */
 
+#include "random/GGEMSRandom.clh"
 #include "sources/GGEMSSource.clh"
 #include "sources/GGEMSSourceRecord.clh"
 #include "sources/GGEMSSourcePopulationRecord.clh"
@@ -40,6 +41,25 @@
 // =============================================================================
 // =============================================================================
 
+/*!
+ * \brief Compares one activity-driven birth with an explicit draw sequence.
+ *
+ * \param[in,out] sample_states Global RNG state advanced by initialization.
+ * \param[in,out] reference_states Identical initial state for explicit draws.
+ * \param[in] source Isotropic rectangle or single centered 1 mm cube.
+ * \param[in] population Population descriptor with scaled decay.
+ * \param[in] emission Selected emission with its effective particle type.
+ * \param[in] energy_distribution Discrete energy descriptor.
+ * \param[in] energy_values_micro_eV Line energies in microelectronvolts.
+ * \param[in] cumulative_ticket_upper Exclusive line ticket bounds.
+ * \param[out] sampled_positions Sampled and reference XYZ triples in pm.
+ * \param[out] sampled_directions Sampled and reference direction triples.
+ * \param[out] sampled_values Paired times in ps and energies in micro-eV,
+ * followed by the sampled particle type.
+ * \param[out] next_words Next raw word from each stream, sample first.
+ * \param[in] grid Single-cell descriptor, unused for the rectangle.
+ * \param[in] aliases Single alias column, unused for the rectangle.
+ */
 __kernel void activity_source_random_order_probe(
   __global GGEMSRandomState *sample_states,
   __global GGEMSRandomState *reference_states,
@@ -50,21 +70,35 @@ __kernel void activity_source_random_order_probe(
   __global ulong const *energy_values_micro_eV,
   __global ulong const *cumulative_ticket_upper,
   __global float *sampled_positions, __global float *sampled_directions,
-  __global ulong *sampled_values, __global uint *next_words) {
+  __global ulong *sampled_values, __global uint *next_words,
+  __global GGEMSVoxelSourceGrid const *grid,
+  __global GGEMSVoxelAlias const *aliases) {
   if (get_global_id(0) != 0U) {
     return;
   }
 
+  uint const voxelized = source->source_type == GGEMS_SOURCE_TYPE_VOXELIZED;
   GGEMSParticleState particle;
   GGEMS_SourceInitializeActivityDrivenPrimary(
     19UL, 23UL, source, population, emission, energy_distribution,
-    energy_values_micro_eV, cumulative_ticket_upper, sample_states, 0U,
-    &particle);
+    energy_values_micro_eV, cumulative_ticket_upper, voxelized ? grid : 0,
+    aliases, sample_states, 0U, &particle);
 
   uint const reference_time_word = GGEMS_RndmUInt32(reference_states, 0U);
 
-  float4 const reference_position_uniforms =
-    GGEMS_RndmUniform4(reference_states, 0U);
+  float3 reference_position;
+  if (voxelized) {
+    // One centered 1 mm cell. No rejection, both tickets select it.
+    (void)GGEMS_RndmUInt32(reference_states, 0U);
+    (void)GGEMS_RndmUInt32(reference_states, 0U);
+    float const x = GGEMS_RndmUniform(reference_states, 0U);
+    float const y = GGEMS_RndmUniform(reference_states, 0U);
+    float const z = GGEMS_RndmUniform(reference_states, 0U);
+    reference_position = ((float3)(x, y, z) - 0.5f) * 1.0e9f;
+  } else {
+    reference_position = GGEMS_SourceSamplePositionFromUniforms(
+      source, GGEMS_RndmUniform4(reference_states, 0U));
+  }
 
   float4 const reference_direction_uniforms =
     GGEMS_RndmUniform4(reference_states, 0U);
@@ -74,9 +108,6 @@ __kernel void activity_source_random_order_probe(
   ulong const reference_time = GGEMS_SampleRadioactiveTimeFromRaw(
     source->time_start_ps, source->time_stop_ps, population->scaled_decay,
     reference_time_word);
-
-  float3 const reference_position =
-    GGEMS_SourceSamplePositionFromUniforms(source, reference_position_uniforms);
 
   float3 const reference_direction = GGEMS_SourceSampleDirectionFromUniforms(
     source, reference_position, reference_direction_uniforms);

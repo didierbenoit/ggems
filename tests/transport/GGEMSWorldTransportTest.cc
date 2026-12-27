@@ -540,6 +540,9 @@ TEST_P(GGEMSWorldRayTest, ActualStreamKernel) {
       kernel.SetArgSVMPointer(23U, volume_buffer.GetData());
       kernel.SetArgSVMPointer(24U, volume_buffer.GetData());
       kernel.SetArgSVMPointer(25U, volume_buffer.GetData());
+      // The analytic point source needs no emission grid or alias table.
+      kernel.SetArgSVMPointer(26U, source_buffer.GetData());
+      kernel.SetArgSVMPointer(27U, source_buffer.GetData());
       kernel.Run({64U}, {64U});
 
       std::vector<std::byte> rng_after(rng_before.size());
