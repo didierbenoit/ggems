@@ -83,7 +83,7 @@ try:
     run.set_random(random)
     run.add_source(pet_source)
     # run.set_observer(observer)
-    run.set_time(0.0, 60.0, 60.0, "s")
+    run.set_time(0.0, 1.0, 1.0, "s")
     run.initialize()
 
     # --------------------------------------------------------------------------
