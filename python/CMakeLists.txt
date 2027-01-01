@@ -43,7 +43,7 @@ install(
 set(GGEMS_PYTHON_ROOT "${CMAKE_CURRENT_SOURCE_DIR}")
 if(CMAKE_CONFIGURATION_TYPES)
   set(GGEMS_PYTHON_ROOT "${CMAKE_CURRENT_BINARY_DIR}/$<CONFIG>")
-  foreach(file IN ITEMS __init__.py materials.py)
+  foreach(file IN ITEMS __init__.py materials.py cli.py)
     file(GENERATE OUTPUT "${GGEMS_PYTHON_ROOT}/ggems/${file}"
          INPUT "${CMAKE_CURRENT_SOURCE_DIR}/ggems/${file}")
   endforeach()

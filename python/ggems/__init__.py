@@ -151,6 +151,7 @@ radionuclide = ggems.radionuclide
 cuts = ggems.cuts
 
 from . import materials
+from . import cli
 
 __all__ = [
     "start",
@@ -169,6 +170,7 @@ __all__ = [
     "run",
     "observer",
     "radionuclide",
+    "cli",
 ]
 
 if hasattr(ggems, "gui"):
