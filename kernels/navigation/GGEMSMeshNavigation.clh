@@ -81,6 +81,9 @@ typedef struct GGEMSMeshFeature {
   /*! \brief Nonzero for an endpoint of a coplanar interval. */
   uint glide;
 
+  /*! \brief Net transverse winding exactly one half-band after entry. */
+  int entry_band_winding;
+
   /*! \brief Unit reference normal for coplanar coverage at the lower bound. */
   float3 glide_normal;
 
@@ -260,6 +263,9 @@ static inline void GGEMS_MeshTriangle(float3 va, float3 vb, float3 vc,
     GGEMS_MeshGlideEdge((float2)(c.x, c.z), (float2)(a.x, a.z), &near, &far);
 
     if (far - near > ray->parameter_band) {
+      // Keep the original closed anchor band for glides.
+      lower = fmax(lower, ray->parameter_band);
+
       if (near <= lower && lower < far) {
         // Coincident opposite faces cancel inside a homogeneous seam. An
         // edge along the ray contributes half of its planar neighborhood.
@@ -332,8 +338,16 @@ static inline void GGEMS_MeshTriangle(float3 va, float3 vb, float3 vc,
 
   int entering = positive != (ray->inverse_z > 0.0F);
 
-  GGEMS_MeshAddFeature(parameter, entering ? 1 : -1, 0U, lower,
-                       ray->parameter_band, feature);
+  // Only the first search after entry can reach equality here. Opposite
+  // facets at a seam must cancel before they can anchor a crossing group.
+  int winding = entering ? 1 : -1;
+  if (parameter == ray->parameter_band) {
+    feature->entry_band_winding += winding;
+    return;
+  }
+
+  GGEMS_MeshAddFeature(parameter, winding, 0U, lower, ray->parameter_band,
+                       feature);
 }
 
 /*!
@@ -382,12 +396,18 @@ GGEMS_MeshNext(__global GGEMSMeshBVHRecord const *asset,
           // The host admits the combined TLAS/BLAS depth before upload.
           pending[count++] = left <= right ? node->second : node->first;
         }
+
         index = left <= right ? node->first : node->second;
         continue;
       }
     }
 
     if (count == 0U) {
+      if (feature.entry_band_winding < 0) {
+        GGEMS_MeshAddFeature(ray->parameter_band, feature.entry_band_winding,
+                             0U, lower, ray->parameter_band, &feature);
+      }
+
       return feature;
     }
 
@@ -420,7 +440,6 @@ static inline uint GGEMS_MeshInside(__global GGEMSMeshBVHRecord const *asset,
 
 /*!
  * \brief Locates a forward owner or selects the first material transition.
- *
  * \param[in] mesh Global placed record for this homogeneous mesh.
  * \param[in] auxiliary Global scene base for the shared BVH byte offset.
  * \param[in] volume_id Physical identity of this occurrence, starting at one.
@@ -428,6 +447,7 @@ static inline uint GGEMS_MeshInside(__global GGEMSMeshBVHRecord const *asset,
  * \param[in] direction Actual stored global direction, including its
  * magnitude.
  * \param[in] current_owner Committed physical VolumeID for a boundary query.
+ * \param[in] last_event Prior accepted event, or none for location or birth.
  * \param[out] owner Optional packed VolumeID/MaterialID for a location query.
  * \param[in,out] result Boundary witness with the current upper parameter
  * when owner is null. Unused for a location query.
@@ -436,8 +456,8 @@ static inline uint GGEMS_MeshInside(__global GGEMSMeshBVHRecord const *asset,
 static /*! \cond */ __attribute__((noinline)) /*! \endcond */ uint
 GGEMS_MeshQuery(__global GGEMSMeshOccurrenceRecord const *mesh,
                 __global void const *auxiliary, uint volume_id, float3 position,
-                float3 direction, uint current_owner, ulong *owner,
-                GGEMSBoundaryWitness *result) {
+                float3 direction, uint current_owner, uint last_event,
+                ulong *owner, GGEMSBoundaryWitness *result) {
   GGEMSMeshRay ray;
   ray.locate = owner != 0;
 
@@ -487,6 +507,12 @@ GGEMS_MeshQuery(__global GGEMSMeshOccurrenceRecord const *mesh,
   }
 
   uint inside = current_owner == volume_id;
+
+  // Committing a distinct entry in FP32 can leave its exit exactly one
+  // band ahead. Include equality only in this first transverse search.
+  if (inside != 0U && last_event == GGEMS_NAVIGATION_EVENT_VOLUME_ENTRY) {
+    lower = nextafter(lower, 0.0F);
+  }
 
   for (;;) {
     GGEMSMeshFeature hit = GGEMS_MeshNext(asset, &ray, lower);

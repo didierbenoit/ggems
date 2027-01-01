@@ -62,6 +62,7 @@
 #include "GGEMS/GGEMSException.hh"
 #include "GGEMS/GGEMSRun.hh"
 #include "GGEMS/geometry/GGEMSAnalyticOccurrenceRecord.hh"
+#include "GGEMS/geometry/GGEMSAnalyticVolumeRecord.hh"
 #include "GGEMS/geometry/GGEMSBox.hh"
 #include "GGEMS/geometry/GGEMSTubs.hh"
 #include "GGEMS/geometry/GGEMSTrd.hh"
@@ -412,6 +413,24 @@ auto Cases() -> std::vector<Fixture> {
 }
 
 /*!
+ * \brief Loads the production mesh-enabled Transport kernel.
+ *
+ * \param[in] context Selected device and program cache.
+ * \param[in] random Random engine supplying the production build definition.
+ * \return Cached production program for this device and build definition.
+ */
+auto MeshProgram(ocl::GGEMSOpenCLContext &context,
+                 random::GGEMSRandom const &random)
+  -> ocl::GGEMSOpenCLProgram const & {
+  std::filesystem::path const root{GGEMS_TEST_KERNEL_ROOT};
+  return ocl::GGEMSOpenCL::GetInstance().GetOrCreateProgram(
+    context, root / "transport", "particle_stream_transport",
+    std::format(
+      "-I{} {} -DGGEMS_HAS_MESH=1 -DGGEMS_ENABLE_TRANSPORT_OBSERVER=1",
+      root.generic_string(), random.GetKernelBuildDefinition()));
+}
+
+/*!
  * \brief Instruments the common mesh-enabled Transport kernel.
  *
  * \param[in] context Selected device and program cache.
@@ -421,11 +440,7 @@ auto Cases() -> std::vector<Fixture> {
 auto MeshTrace(ocl::GGEMSOpenCLContext &context,
                random::GGEMSRandom const &random) -> cl::Program const & {
   std::filesystem::path const root{GGEMS_TEST_KERNEL_ROOT};
-  auto const &production = ocl::GGEMSOpenCL::GetInstance().GetOrCreateProgram(
-    context, root / "transport", "particle_stream_transport",
-    std::format(
-      "-I{} {} -DGGEMS_HAS_MESH=1 -DGGEMS_ENABLE_TRANSPORT_OBSERVER=1",
-      root.generic_string(), random.GetKernelBuildDefinition()));
+  auto const &production = MeshProgram(context, random);
   return test::GetAnalyticTraceProgram(test::InstrumentStream(root),
                                        production.GetBuildOptions());
 }
@@ -984,6 +999,117 @@ TEST_F(GGEMSNavigationDeviceTest,
       fixture.world.AddVolume(cylinder).AddVolume(Box({0, 20, 0}));
     }
     CheckFixture(context, program, random, fixture);
+  }
+}
+
+/*!
+ * \brief Checks the forward exit after a rounded mesh entry.
+ *
+ * The -Y entry precedes the +X exit by more than one half-band. Rounding
+ * the entry X to the mesh translation puts the exit at the band or one
+ * FP32 spacing to either side.
+ */
+TEST_F(GGEMSNavigationDeviceTest, MeshRetainsExitAtCommittedEntryBand) {
+  auto &context = test::GetSelectedOpenCLContext();
+  SCOPED_TRACE(context.GetDevice().GetName());
+  random::GGEMSRandom random;
+  random.SetEngine("philox").SetSeed(91231U);
+  auto const &production = MeshProgram(context, random).GetProgramNative();
+  auto const &trace = MeshTrace(context, random);
+
+  constexpr std::int64_t start_pm = 1LL << 35;
+  constexpr std::int64_t offset_pm = 1LL << 20;
+  constexpr auto center_pm = start_pm + offset_pm;
+  constexpr auto entry_pm = offset_pm - 1024;
+  constexpr float band_pm = 65536.0F;
+  for (float const end_pm : {std::nextafter(band_pm, 0.0F), band_pm,
+                             std::nextafter(band_pm, 2 * band_pm)}) {
+    SCOPED_TRACE(std::bit_cast<std::uint32_t>(end_pm));
+    auto mesh = SlabMesh(std::array{-8.0}, 8.0 + (end_pm / k_mm), 0);
+    mesh.SetPosition(geometry::MakePositionPM(center_pm, 0, 0));
+    auto world = World();
+    world.AddVolume(mesh);
+    world.Validate();
+    ASSERT_EQ(world.GetVolumeNavigationTolerancePM(0), band_pm);
+    ASSERT_EQ(mesh.GetData().bounds_pm.maximum.front(), end_pm);
+
+    // A fresh start in the closed outgoing band has no committed interval.
+    if (end_pm <= band_pm) {
+      CheckFixture(context, trace, random,
+                   {.name = "outward start in the exit band",
+                    .world = world,
+                    .start = {center_pm / k_mm, 0, 0},
+                    .crossings = {}});
+    }
+
+    // At dy = 1/2, y = -5 mm is reached at offset - 1024 pm. The
+    // global X spacing is 4096 pm, so the committed local X is zero.
+    sources::GGEMSSourceRecord source{};
+    source.emitted_particle_type =
+      particles::ToKernelParticleType(particles::GGEMSParticleType::Aionino);
+    source.position_x_pm = start_pm;
+    source.position_y_pm = -5'000'000'000LL - (entry_pm / 2);
+    source.axis_z_x = 1.0F;
+    source.axis_z_y = 0.5F;
+    source.axis_z_z = 0.0F;
+    std::array const media{world.GetMaterial(), mesh.GetMaterial()};
+    materials::GGEMSEMMaterialPackage const package{media};
+    auto const ids = package.GetMaterialIds();
+    auto const auxiliary = world.BuildAnalyticAuxiliaryBuffer(ids.subspan(1));
+    auto const run = [&](cl::Program const &program,
+                         bool capture) -> test::StreamResult {
+      return test::RunStream(
+        context, program, random, world.BuildRecord(),
+        std::span<geometry::GGEMSAnalyticVolumeRecord const>{}, source, nullptr,
+        capture, auxiliary);
+    };
+    auto const result = run(production, false);
+    ASSERT_GE(result.observer_counts.record_count, 1U);
+    auto const &birth = result.records.front();
+    EXPECT_EQ(birth.position_x_pm, start_pm);
+    EXPECT_EQ(birth.position_y_pm, source.position_y_pm);
+    EXPECT_EQ(birth.direction_x, 1.0F);
+    EXPECT_EQ(birth.direction_y, 0.5F);
+    EXPECT_EQ(result.counts.outside_world_count, 0U);
+    EXPECT_EQ(result.counts.overflow_count, 0U);
+    EXPECT_EQ(result.counts.created_secondary_count, 0U);
+    // Below the band the only remaining face is still excluded. Preserve
+    // the unresolved outcome for this isolated slab.
+    if (end_pm < band_pm) {
+      EXPECT_EQ(result.counts.unresolved_geometry_count, 1U);
+      EXPECT_EQ(result.counts.completed_history_count, 0U);
+      EXPECT_EQ(result.counts.escaped_world_count, 0U);
+      continue;
+    }
+    EXPECT_EQ(result.counts.unresolved_geometry_count, 0U);
+    EXPECT_EQ(result.counts.escaped_world_count, 1U);
+    ASSERT_EQ(result.counts.completed_history_count, 1U);
+
+    auto const steps = run(trace, true).trace;
+    ASSERT_EQ(steps.front(), 3);
+    EXPECT_EQ(steps.at(test::k_initial_owner_index), 0U);
+    EXPECT_EQ(steps.at(test::k_initial_owner_index + 1U), ids.front());
+    auto const value = [&](std::size_t index) -> float {
+      return std::bit_cast<float>(static_cast<std::uint32_t>(steps.at(index)));
+    };
+    constexpr auto stride = test::k_trace_stride;
+    EXPECT_EQ(value(9), entry_pm);
+    EXPECT_EQ(value(4), static_cast<float>(center_pm));
+    EXPECT_EQ(value(9 + stride), end_pm);
+    EXPECT_EQ(value(4 + stride), static_cast<float>(center_pm) + band_pm);
+    std::array const events{2U, 3U, 1U};
+    std::array const owners{0U, 1U, 0U, k_exterior};
+    std::array const materials{ids.front(), ids.back(), ids.front(),
+                               k_exterior};
+    for (std::size_t i = 0; i < events.size(); ++i) {
+      auto const row = 1U + (i * stride);
+      EXPECT_EQ(steps.at(row), owners.at(i));
+      EXPECT_EQ(steps.at(row + 1), owners.at(i + 1));
+      EXPECT_EQ(steps.at(row + 6), events.at(i));
+      EXPECT_EQ(steps.at(row + 7), materials.at(i + 1));
+      EXPECT_TRUE(std::isfinite(value(row + 8)));
+      EXPECT_GT(value(row + 8), 0.0F);
+    }
   }
 }
 

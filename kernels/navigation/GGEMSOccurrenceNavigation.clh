@@ -291,7 +291,8 @@ static inline uint GGEMS_OccurrenceLocateVolume(
   if (occurrence->family == GGEMS_OCCURRENCE_MESH) {
     return GGEMS_MeshQuery((__global GGEMSMeshOccurrenceRecord const *)view,
                            auxiliary, volume_id, position, direction,
-                           GGEMS_VOLUME_ID_WORLD, owner, 0);
+                           GGEMS_VOLUME_ID_WORLD, GGEMS_NAVIGATION_EVENT_NONE,
+                           owner, 0);
   }
 #else
   (void)volume_id;
@@ -311,7 +312,7 @@ static inline uint GGEMS_OccurrenceLocateVolume(
  * \param[in] position Global FP32 ray origin in pm.
  * \param[in] direction Actual stored global ray direction.
  * \param[in] current_owner Committed physical VolumeID for this query.
- * \param[in] last_event Prior accepted event for analytical continuation.
+ * \param[in] last_event Prior accepted event for this occurrence.
  * \param[in,out] result Nearest witness, bounded by its input ray parameter.
  * \return Navigation status of the selected family predicate.
  */
@@ -326,14 +327,17 @@ static inline uint GGEMS_OccurrenceVolumeBoundary(
   if (occurrence->family == GGEMS_OCCURRENCE_MESH) {
     return GGEMS_MeshQuery((__global GGEMSMeshOccurrenceRecord const *)view,
                            auxiliary, volume_id, position, direction,
-                           current_owner, 0, result);
+                           current_owner, last_event, 0, result);
   }
 #else
   (void)volume_id;
 #endif
   return GGEMS_AnalyticVolumeFindBoundary(
     &volumes[occurrence->record_index], view, (float4)(position, 0.0F),
-    (float4)(direction, 0.0F), current_owner, last_event, result);
+    (float4)(direction, 0.0F), current_owner,
+    current_owner == GGEMS_VOLUME_ID_WORLD ? last_event
+                                           : GGEMS_NAVIGATION_EVENT_NONE,
+    result);
 }
 
 /*!
@@ -439,9 +443,10 @@ GGEMS_OccurrenceFindBoundary(__global GGEMSWorldRecord const *world,
       &occurrences[current_owner - 1U];
 
     result->parameter = INFINITY;
-    status = GGEMS_OccurrenceVolumeBoundary(
-      volumes, auxiliary, occurrence, current_owner, position, direction,
-      current_owner, GGEMS_NAVIGATION_EVENT_NONE, result);
+
+    status = GGEMS_OccurrenceVolumeBoundary(volumes, auxiliary, occurrence,
+                                            current_owner, position, direction,
+                                            current_owner, last_event, result);
 
     if (status != GGEMS_NAVIGATION_RESOLVED) {
       return status;
@@ -758,7 +763,7 @@ GGEMS_HierarchyFindBoundary(__global GGEMSWorldRecord const *world,
 
     status = GGEMS_OccurrenceVolumeBoundary(
       volumes, auxiliary, occurrence, current_owner, position, direction,
-      current_owner, GGEMS_NAVIGATION_EVENT_NONE, &boundary);
+      current_owner, last_event, &boundary);
   }
 
   if (status != GGEMS_NAVIGATION_RESOLVED) {
@@ -1435,8 +1440,7 @@ static inline uint GGEMS_SceneFindBoundary(
       *result = (GGEMSBoundaryWitness){.parameter = INFINITY};
       status = GGEMS_OccurrenceVolumeBoundary(
         volumes, auxiliary, &occurrences[current_owner - 1U], current_owner,
-        position, direction, current_owner, GGEMS_NAVIGATION_EVENT_NONE,
-        result);
+        position, direction, current_owner, last_event, result);
     }
 
     if (status != GGEMS_NAVIGATION_RESOLVED) {
